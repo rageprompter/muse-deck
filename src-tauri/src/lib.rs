@@ -40,12 +40,12 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 
 const HOME_URL: &str = "https://muse.ai/";
-/// Ultra-compact shell chrome the account webview must never
-/// cover: 44px icon rail + 200px panel column, 36px top bar,
-/// 22px status strip (src/styles.css grid). Keep in sync.
-const SIDEBAR_WIDTH: f64 = 244.0;
-const TOPBAR_HEIGHT: f64 = 36.0;
-const STATUS_STRIP_HEIGHT: f64 = 22.0;
+/// Hermes Agent shell chrome the account webview must never
+/// cover: 64px icon rail + 264px panel column, 52px top bar,
+/// 28px status strip (src/styles.css grid). Keep in sync.
+const SIDEBAR_WIDTH: f64 = 328.0;
+const TOPBAR_HEIGHT: f64 = 52.0;
+const STATUS_STRIP_HEIGHT: f64 = 28.0;
 /// Browser arguments for every webview on Windows. They must be identical
 /// for the shell, account, and auth webviews: WebView2 rejects a webview
 /// whose environment options differ from the browser process serving the
@@ -5264,15 +5264,15 @@ mod tests {
         assert_eq!(b.x + b.width, 1280.0);
         assert_eq!(b.y + b.height, 800.0 - STATUS_STRIP_HEIGHT);
         // A correct rect passes through unchanged.
-        let b = clamp_bounds(244.0, 36.0, 1036.0, 742.0, 1280.0, 800.0);
-        assert_eq!((b.x, b.y, b.width, b.height), (244.0, 36.0, 1036.0, 742.0));
+        let b = clamp_bounds(328.0, 52.0, 952.0, 720.0, 1280.0, 800.0);
+        assert_eq!((b.x, b.y, b.width, b.height), (328.0, 52.0, 952.0, 720.0));
         // Minimum window.
-        let b = clamp_bounds(244.0, 36.0, 656.0, 542.0, 900.0, 600.0);
+        let b = clamp_bounds(328.0, 52.0, 572.0, 520.0, 900.0, 600.0);
         assert_eq!(b.x + b.width, 900.0);
         assert_eq!(b.y + b.height, 600.0 - STATUS_STRIP_HEIGHT);
         // Narrow phone-like window, drawer closed: rail + page.
-        let b = clamp_bounds(44.0, 36.0, 376.0, 695.0, 420.0, 753.0);
-        assert_eq!((b.x, b.width), (44.0, 376.0));
+        let b = clamp_bounds(56.0, 52.0, 364.0, 673.0, 420.0, 753.0);
+        assert_eq!((b.x, b.width), (56.0, 364.0));
         assert_eq!(b.y + b.height, 753.0 - STATUS_STRIP_HEIGHT);
     }
 

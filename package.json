@@ -11,7 +11,7 @@
   "name": "muse-deck",
   "private": true,
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "node scripts/fetch-fonts.mjs && tsc --noEmit && vite build",
     "dev": "vite",
     "fetch:wireproxy": "node scripts/fetch-wireproxy.mjs",
     "tauri": "tauri",

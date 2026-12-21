@@ -1804,10 +1804,10 @@ function showEmailModal(account: Account) {
 function rowHeightPx(): number {
   const root =
     Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  // Single ultra-compact density: 34px rows at the default 16px
+  // Hermes Agent shell density: 56px rows at the default 16px
   // root; rem-based so large system text grows rows instead of
-  // clipping them (CSS height is max(34px, 2.125rem)).
-  return Math.max(34, Math.round(2.125 * root));
+  // clipping them (CSS height is max(56px, 3.5rem)).
+  return Math.max(56, Math.round(3.5 * root));
 }
 
 function filteredAccounts(snap: Snapshot): Account[] {
