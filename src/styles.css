@@ -1833,7 +1833,7 @@ textarea {
 
 /* Hermes v2 polish: account cards read like Hermes agent cards —
    avatar + name first; secondary controls reveal on hover/focus. */
-.account-list .country-code { display: none; }
+.account-list .country-code { display: inline-block; font-size: 0.625rem; letter-spacing: 0.04em; opacity: 0.75; }
 .account-list .pin-btn.pinned { width: 0; opacity: 0; }
 .account-list li:hover .pin-btn,
 .account-list li:focus-within .pin-btn { width: 20px; opacity: 1; }
@@ -2476,3 +2476,4 @@ summary:focus-visible, textarea:focus-visible, a:focus-visible,
    only color in the shell is the brand-mark tricolor. */
 .avatar { filter: grayscale(1) contrast(1.05); }
 .panel-head h2 { font-size: 1.3125rem; letter-spacing: 0; }
+.account-list .account-name { font-size: 0.8125rem; }

@@ -9,8 +9,8 @@
 
 use serde::Serialize;
 
-pub const RELEASES_URL: &str = "https://github.com/moccalatte/muse-deck/releases";
-const LATEST_API: &str = "https://api.github.com/repos/moccalatte/muse-deck/releases/latest";
+pub const RELEASES_URL: &str = "https://github.com/rageprompter/muse-deck/releases";
+const LATEST_API: &str = "https://api.github.com/repos/rageprompter/muse-deck/releases/latest";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
