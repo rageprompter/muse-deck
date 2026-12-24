@@ -409,7 +409,7 @@ pub struct Store {
     pub warnings: Vec<String>,
 }
 
-fn atomic_write(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
     // Unique tmp name + create_new: the old fixed "<name>.tmp" was
     // a predictable path a pre-planted symlink could redirect

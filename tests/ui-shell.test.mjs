@@ -1,6 +1,6 @@
 // Ultra-compact desktop shell contract test. Static checks over
-// index.html + src/: the single-density layout (44px rail, 200px
-// column, 36px top bar, 22px status strip, 34px rows) and the
+// index.html + src/: the single-density layout (54px rail, 290px
+// column, 52px top bar, 28px status strip, 48px rows) and the
 // absence of any Comfortable/density toggle in UI, state or i18n.
 // Run: node tests/ui-shell.test.mjs
 import assert from "node:assert/strict";
@@ -20,10 +20,10 @@ let passed = 0;
 const ok = (label) => console.log(`PASS ${++passed} ${label}`);
 
 // Layout dimensions from the design concept.
-assert.match(css, /grid-template-columns:\s*44px 200px 1fr/);
-assert.match(css, /grid-template-rows:\s*minmax\(36px, auto\) 1fr minmax\(22px, auto\)/);
-assert.match(css, /height:\s*max\(34px, 2\.125rem\)/);
-ok("rail 44px, column 200px, topbar 36px, status 22px, rows 34px");
+assert.match(css, /grid-template-columns:\s*54px 290px 1fr/);
+assert.match(css, /grid-template-rows:\s*minmax\(52px, auto\) 1fr minmax\(28px, auto\)/);
+assert.match(css, /height:\s*max\(48px, 3rem\)/);
+ok("rail 54px, column 290px, topbar 52px, status 28px, rows 48px");
 
 // Shell structure: rail panels, top bar, status strip.
 for (const id of [
@@ -76,7 +76,7 @@ ok("route chip/status strip wired, sleep-idle + summary strings exist");
 console.log(`\nALL ${passed} CHECKS PASSED`);
 
 // Room & broadcast is a full page in the main pane, not the
-// 200px column, with explicit Save + connection test.
+// 290px column, with explicit Save + connection test.
 assert.ok(html.indexOf('id="panel-room"') > html.indexOf('id="main"'), "room page must live in main");
 for (const id of ["room-save", "room-test", "room-save-status", "room-conn-pill", "room-messages", "room-back", "broadcast-count"]) {
   assert.ok(html.includes(`id="${id}"`), `missing #${id}`);

@@ -19,8 +19,8 @@ const FONTS = {
     600: ["MonaSans-600.ttf", "61316d21d8c0d5c13661c9d55ff527228c5ed9c83d4b04879ac8909554e9a6a6"],
     700: ["MonaSans-700.ttf", "285175e4437cdd71826e3e55eb1096c6c9210d0e55a6170134c626b66a0df889"],
   },
-  "Oswald:wght@200;400;500;600": {
-    200: ["Oswald-200.ttf", "a84486e55a6909ef9c4baf07b9fdb885d4a854a0860d86d96e06d69c378d685a"],
+  "Oswald:wght@300;400;500;600": {
+    300: ["Oswald-300.ttf", "48056ef351e41aadd12f0305a9533fadb446eaf51ecf9c944d0c4bd79c880335"],
     400: ["Oswald-400.ttf", "bd6ff5a83bcdc92d7aac6dbb16e4dd2b0b0320bec6402bb81f5dd9735b500e46"],
     500: ["Oswald-500.ttf", "edca7f2098242ead25675251ac9c35ecd2a9d001e4bcb641e07471148b6c365b"],
     600: ["Oswald-600.ttf", "20987dd8fd1d3e9ab087a55cb90e98081c873c729c113043e0bfb1ef0f9e0bd7"],
@@ -28,11 +28,6 @@ const FONTS = {
   "JetBrains+Mono:wght@400;600": {
     400: ["JetBrainsMono-400.ttf", "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3"],
     600: ["JetBrainsMono-600.ttf", "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8"],
-  },
-  "Playfair+Display:wght@500;600;700": {
-    500: ["PlayfairDisplay-500.ttf", "b60ffb0ee2b4e09d71d67ff3ea16d6a23cf2e0cf637c5f4e36fff2e3b1465252"],
-    600: ["PlayfairDisplay-600.ttf", "8ab6a1db2d7caeb46c742371da500d0f3de1dc6ec6bea2aef0106f678d7a1f8d"],
-    700: ["PlayfairDisplay-700.ttf", "adefc53e7b3d483f1fa5e85edd82b7689ca79db25a1f6786bd7949cdcfeec601"],
   },
 };
 

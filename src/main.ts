@@ -26,6 +26,9 @@ interface Account {
   /** Unix seconds when the current agent status began. */
   statusSince?: number | null;
   autoApprove?: AutoApproveSettings;
+  /** Changes with the account's Muse picture; null when there is none
+   *  to show (unknown, or the app is locked). */
+  avatar?: string | null;
 }
 
 interface SiteRule {
@@ -299,9 +302,10 @@ function routeCountryCode(snap: Snapshot): string {
   return region && /^[A-Za-z]{2}$/.test(region) ? region.toUpperCase() : "";
 }
 
+// Deep enough for a white initial on every one.
 const AVATAR_COLORS = [
-  "#0a84ff", "#248a3d", "#bf5af2", "#ff375f", "#c93400",
-  "#0071a4", "#8e6e00", "#5e5ce6", "#ac8e68", "#30b0c7",
+  "#0000f2", "#086b36", "#6d28d9", "#b0124f", "#a33f00",
+  "#00696b", "#7a5a00", "#565883", "#0b5cb8", "#c40d0d",
 ];
 function avatarColor(account: Account): string {
   let hash = 0;
@@ -311,10 +315,77 @@ function avatarColor(account: Account): string {
   return AVATAR_COLORS[hash % AVATAR_COLORS.length];
 }
 
+/** Muse pictures by account id: the revision asked for, and the one on
+ *  show. `url` is null while there is none; the account then shows its
+ *  initial. An old picture stays until its successor has arrived. */
+interface AvatarPicture {
+  wanted: string;
+  revision: string;
+  url: string | null;
+}
+const avatarPictures = new Map<string, AvatarPicture>();
+
+/** Fetch only pictures that changed; row rendering reads the map. */
+async function syncAvatars(snap: Snapshot) {
+  const revisions = new Map(snap.accounts.map((a) => [a.id, a.avatar]));
+  for (const id of avatarPictures.keys()) {
+    if (!revisions.get(id)) avatarPictures.delete(id);
+  }
+  const fetched = snap.accounts.map(async ({ id, avatar }) => {
+    if (!avatar) return false;
+    const picture = avatarPictures.get(id) ?? { wanted: "", revision: "", url: null };
+    if (picture.wanted === avatar) return false;
+    picture.wanted = avatar;
+    avatarPictures.set(id, picture);
+    let url: string | null;
+    try {
+      url = await invoke<string | null>("account_avatar", { accountId: id });
+    } catch {
+      if (picture.wanted === avatar) picture.wanted = ""; // the next snapshot retries
+      return false;
+    }
+    if (picture.wanted !== avatar) return false; // a newer one is on its way
+    // The page behind it is untrusted; Rust checked this already, but
+    // the string goes into markup.
+    const usable = url && /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(url);
+    picture.url = usable ? url : null;
+    picture.revision = avatar;
+    return true;
+  });
+  const changed = (await Promise.all(fetched)).some(Boolean);
+  if (changed && snapshot) renderAccountHub(snapshot);
+}
+
+/** Part of every render signature: which picture is really on show. */
+function avatarKey(account: Account): string {
+  const picture = avatarPictures.get(account.id);
+  return picture?.url ? picture.revision : "";
+}
+
+function avatarHtml(account: Account, cls = ""): string {
+  const url = avatarPictures.get(account.id)?.url;
+  if (url) {
+    return `<span class="avatar avatar-photo ${cls}"><img class="avatar-img" alt="" src="${url}"></span>`;
+  }
+  const initial = escapeHtml(account.name.trim().charAt(0).toUpperCase() || "A");
+  return `<span class="avatar ${cls}" style="background:${avatarColor(account)}">${initial}</span>`;
+}
+
+// Image errors do not bubble, hence the capture listener.
+document.addEventListener(
+  "error",
+  (event) => {
+    const img = event.target;
+    if (!(img instanceof HTMLImageElement) || !img.classList.contains("avatar-img")) return;
+    for (const picture of avatarPictures.values()) {
+      if (picture.url === img.src) picture.url = null;
+    }
+    if (snapshot) renderAccountHub(snapshot);
+  },
+  true,
+);
+
 let activePanel: PanelId = "accounts";
-/** Route country code shown on every account row (e.g. "SG"),
- *  derived from the effective isolation timezone/language. */
-let currentCountryCode = "";
 /** Last memory figure actually measured by Clean up, in MB.
  *  The backend snapshot carries no live RAM number, so the status
  *  strip shows this (labelled ±) or "—" — never an invented one. */
@@ -627,6 +698,8 @@ interface ModalOptions {
   bodyHtml?: string;
   input?: { value: string; placeholder: string; password?: boolean };
   okLabel?: string;
+  /** Red confirm button: this cannot be undone. */
+  danger?: boolean;
   cancelLabel?: string | null;
   /** Optional third action button between Cancel and OK. */
   extraLabel?: string;
@@ -662,8 +735,8 @@ function fitModal() {
  * webviews are hidden; closing the modal restores the active one.
  */
 // ------------------------------------------------------------ drawer
-// Wide windows: the 200px panel column is what the ☰ button
-// collapses (preference persisted in the Rust store); the 44px
+// Wide windows: the 290px panel column is what the ☰ button
+// collapses (preference persisted in the Rust store); the 54px
 // icon rail always stays. Narrow windows (<=760px, phone-like,
 // down to 380px): the column becomes an overlay drawer beside
 // the rail, closed by default, opened with ☰ or a rail icon,
@@ -768,7 +841,7 @@ function toggleSidebar() {
 }
 
 /** Switch panels (rail icons). Accounts/route/privacy/settings
- *  live in the 200px column; Room & broadcast is a full page in
+ *  live in the 290px column; Room & broadcast is a full page in
  *  the main pane, so it hides the column + native account view. */
 function setPanel(panel: PanelId) {
   activePanel = panel;
@@ -903,6 +976,7 @@ function showModal(options: ModalOptions) {
   ok.style.opacity = "1";
   cancel.disabled = false;
   ok.textContent = options.okLabel ?? "OK";
+  ok.classList.toggle("btn-danger", Boolean(options.danger));
   if (options.cancelLabel === null) {
     cancel.classList.add("hidden");
   } else {
@@ -1347,7 +1421,7 @@ function render(snap: Snapshot, force = false) {
   // language, e.g. "SG · VPN on · Asia/Singapore · en-SG". Green
   // only once the tunnel + IP proof passed (phase connected);
   // click re-checks the public IP.
-  currentCountryCode = routeCountryCode(snap);
+  const countryCode = routeCountryCode(snap);
   const ipChip = $("ip-chip");
   const routeLabel =
     snap.phase === "connected"
@@ -1365,7 +1439,7 @@ function render(snap: Snapshot, force = false) {
           : t("vpnOffShort");
   const effForChip = snap.effectiveIsolation;
   ipChip.textContent = [
-    currentCountryCode || "—",
+    countryCode || "—",
     routeLabel,
     effForChip.timezone ?? t("systemTimezone"),
     effForChip.language ?? t("systemLanguage"),
@@ -1444,6 +1518,7 @@ function render(snap: Snapshot, force = false) {
         title: t("deleteProfileTitle"),
         bodyHtml: `<p>${t("deleteProfileBody", { name: escapeHtml(profile.name) })}</p>`,
         okLabel: t("delete"),
+        danger: true,
         onOk: async () => {
           await invoke("delete_profile", { profileId: profile.id });
         },
@@ -1459,6 +1534,7 @@ function render(snap: Snapshot, force = false) {
 
   // Accounts: ultra-compact column (search/filter/sort, bulk
   // sleep/wake, virtual list, radar, activity log).
+  void syncAvatars(snap);
   renderAccountHub(snap);
 
   const active = snap.accounts.find((a) => a.id === snap.activeAccountId);
@@ -1500,7 +1576,7 @@ function render(snap: Snapshot, force = false) {
   $("iso-lang-custom").classList.toggle("hidden", iso.languageMode !== "custom");
   const effTz = eff.timezone ?? t("systemTimezone");
   const effLang = eff.language ?? t("systemLanguage");
-  $("privacy-summary").textContent = `· ${effTz}`;
+  $("privacy-summary").textContent = effTz;
   $("iso-effective").textContent = t("pagesSee", {
     tz: effTz,
     lang: effLang,
@@ -1802,6 +1878,7 @@ function renderAltProfiles(snap: Snapshot) {
           title: t("deleteAltTitle"),
           bodyHtml: `<p>${t("deleteAltBody", { name: escapeHtml(profile.name) })}</p>`,
           okLabel: t("delete"),
+          danger: true,
           onOk: async () => {
             await invoke("delete_alt_profile", { profileId: profile.id });
           },
@@ -2521,10 +2598,10 @@ function showAutoApproveModal(account: Account) {
 function rowHeightPx(): number {
   const root =
     Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  // Hermes Agent shell density: 56px rows at the default 16px
+  // Hermes Agent shell density: 48px rows at the default 16px
   // root; rem-based so large system text grows rows instead of
-  // clipping them (CSS height is max(56px, 3.5rem)).
-  return Math.max(56, Math.round(3.5 * root));
+  // clipping them (CSS height is max(48px, 3rem)).
+  return Math.max(48, Math.round(3 * root));
 }
 
 function filteredAccounts(snap: Snapshot): Account[] {
@@ -2758,7 +2835,6 @@ function renderAccountHub(snap: Snapshot) {
   const sig = JSON.stringify([
     uiLanguage(),
     snap.activeAccountId,
-    currentCountryCode,
     accountQuery,
     accountFilter,
     accountSort,
@@ -2767,7 +2843,7 @@ function renderAccountHub(snap: Snapshot) {
       const info = agentStatusFor(snap, a);
       return [
         a.id, a.name, a.sleeping, a.sessionStatus, a.lastActiveAt,
-        a.email, isPinned(a), info?.kind ?? "", info?.since ?? 0,
+        a.email, isPinned(a), info?.kind ?? "", info?.since ?? 0, avatarKey(a),
       ];
     }),
   ]);
@@ -2826,9 +2902,26 @@ function renderAccountWindow() {
   }
   ul.dataset.windowKey = windowKey;
   ul.style.transform = `translateY(${start * rowHeight}px)`;
+  // Rebuilding the rows drops keyboard focus to the page, which sends
+  // Tab back to the first row; put it back where it was.
+  const focused = ul.contains(document.activeElement)
+    ? (document.activeElement as HTMLElement)
+    : null;
+  const focusedId = focused?.closest<HTMLElement>("li")?.dataset.accountId;
+  const focusedAction = focused?.dataset.action;
   ul.innerHTML = "";
   for (let index = start; index < end; index += 1) {
     ul.appendChild(buildAccountRow(list[index], index));
+  }
+  if (focusedId) {
+    const row = [...ul.children].find(
+      (li) => (li as HTMLElement).dataset.accountId === focusedId,
+    ) as HTMLElement | undefined;
+    const target = focusedAction
+      ? row?.querySelector<HTMLElement>(`[data-action="${focusedAction}"]`)
+      : row;
+    // The row may have moved out of the rendered window (pin, sort).
+    (target ?? (ul.firstElementChild as HTMLElement | null))?.focus({ preventScroll: true });
   }
   renderAzRail(list);
 }
@@ -2848,8 +2941,8 @@ function buildAccountRow(account: Account, index: number): HTMLLIElement {
   li.dataset.accountId = account.id;
   li.dataset.index = String(index);
   li.tabIndex = 0;
-  // One 34px line: coloured avatar (radar dot on its corner),
-  // name, route country code, pin, green toggle, … menu. Session
+  // One 48px line: coloured avatar (radar dot on its corner),
+  // name, pin, blue toggle, … menu. Session
   // status lives in the title/aria-label and the account sheet;
   // sleeping uses the short label so it stays readable.
   const statusText = info
@@ -2859,18 +2952,16 @@ function buildAccountRow(account: Account, index: number): HTMLLIElement {
       : sessionLabel(account);
   li.setAttribute("aria-label", `${account.name} — ${statusText}`);
   li.title = `${account.name} — ${statusText}`;
-  const initial = escapeHtml(account.name.trim().charAt(0).toUpperCase() || "A");
   const on = !account.sleeping;
   li.innerHTML = `
     <span class="avatar-wrap">
-      <span class="avatar" style="background:${avatarColor(account)}">${initial}</span>
+      ${avatarHtml(account)}
       <span class="radar-dot${info ? ` radar-${info.kind}` : " radar-none"}"
         ${info ? `title="${escapeHtml(statusText)}"` : ""} aria-hidden="true"></span>
     </span>
     <span class="account-main">
       <span class="account-name">${escapeHtml(account.name)}</span>
     </span>
-    <span class="country-code" aria-hidden="true">${escapeHtml(currentCountryCode || "—")}</span>
     <button class="pin-btn${pinned ? " pinned" : ""}" data-action="pin" type="button"
       aria-pressed="${pinned}"
       aria-label="${escapeHtml(pinned ? t("unpinAccount") : t("pinAccount"))}"
@@ -3066,7 +3157,9 @@ function renderInbox() {
   const decisions = decisionAccounts(snap);
   const sig = JSON.stringify([
     uiLanguage(),
-    decisions.map((d) => [d.account.id, d.account.name, d.info.kind, d.info.since]),
+    decisions.map((d) => [
+      d.account.id, d.account.name, d.info.kind, d.info.since, avatarKey(d.account),
+    ]),
   ]);
   if (sig === lastInboxSig) return;
   lastInboxSig = sig;
@@ -3077,10 +3170,9 @@ function renderInbox() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "inbox-item";
-    const initial = escapeHtml(account.name.trim().charAt(0).toUpperCase() || "A");
     button.innerHTML = `
       <span class="radar-dot radar-${info.kind}" aria-hidden="true"></span>
-      <span class="avatar" style="background:${avatarColor(account)}">${initial}</span>
+      ${avatarHtml(account)}
       <span class="account-main">
         <span class="account-name">${escapeHtml(account.name)}</span>
         <span class="account-sub">${escapeHtml(agentStatusLabel(info.kind))}</span>
@@ -3133,11 +3225,18 @@ function showAccountSheet(account: Account, anchor: HTMLElement) {
 
 function closeAccountSheet() {
   if (sheetAccountId === null) return;
+  const closedId = sheetAccountId;
   sheetAccountId = null;
   $("account-sheet").classList.add("hidden");
   syncNativeViewsHidden();
   syncOverlayInert();
-  if (sheetReturnFocus?.isConnected) sheetReturnFocus.focus();
+  // The list may have been rebuilt meanwhile, with a new … button.
+  const opener = sheetReturnFocus?.isConnected
+    ? sheetReturnFocus
+    : document.querySelector<HTMLElement>(
+        `#account-list li[data-account-id="${CSS.escape(closedId)}"] [data-action="menu"]`,
+      );
+  opener?.focus();
   sheetReturnFocus = null;
 }
 
@@ -3155,11 +3254,11 @@ function renderAccountSheet() {
     uiLanguage(), account.id, account.name, account.sleeping,
     account.sessionStatus, account.lastActiveAt, account.email,
     pinned, info?.kind ?? "", account.autoApprove?.enabled ?? false,
+    avatarKey(account),
   ]);
   if (sig === lastSheetSig) return;
   lastSheetSig = sig;
   $("sheet-title").textContent = account.name;
-  const initial = escapeHtml(account.name.trim().charAt(0).toUpperCase() || "A");
   const lastActive = account.lastActiveAt
     ? new Date(account.lastActiveAt * 1000).toLocaleString(undefined, {
         day: "numeric",
@@ -3174,7 +3273,7 @@ function renderAccountSheet() {
     `<button type="button" class="sheet-action ${cls}" data-sheet="${action}">${escapeHtml(label)}</button>`;
   $("sheet-body").innerHTML = `
     <div class="sheet-hero">
-      <span class="avatar avatar-large" style="background:${avatarColor(account)}">${initial}</span>
+      ${avatarHtml(account, "avatar-large")}
       <div class="sheet-hero-main">
         <strong>${escapeHtml(account.name)}</strong>
         <span class="account-sub">${escapeHtml(info ? agentStatusLabel(info.kind) : sessionLabel(account))}</span>
@@ -3186,7 +3285,7 @@ function renderAccountSheet() {
       ${info ? detailRow(t("agentStatusLabel"), agentStatusLabel(info.kind)) : ""}
       ${detailRow(t("lastActiveLabel"), lastActive)}
       ${detailRow(t("accountEmail"), account.email ?? "—")}
-      ${detailRow(t("pinnedLabel"), pinned ? t("filterPinned") : "—")}
+      ${detailRow(t("pinnedLabel"), pinned ? "✓" : "—")}
     </div>
     <div class="sheet-group">
       ${actionRow("open", t("openAccount"), "sheet-action-primary")}
@@ -3253,6 +3352,7 @@ function renderAccountSheet() {
       title: t("clearDataTitle"),
       bodyHtml: `<p>${t("clearDataBody", { name: escapeHtml(target.name) })}</p>`,
       okLabel: t("clearProfileData"),
+      danger: true,
       onOk: async () => {
         await invoke("clear_account_data", { accountId: target.id });
         toast(t("clearDataDone"));
@@ -3266,6 +3366,7 @@ function renderAccountSheet() {
       title: t("deleteAccountTitle"),
       bodyHtml: `<p>${t("deleteAccountBody", { name: escapeHtml(target.name) })}</p>`,
       okLabel: t("delete"),
+      danger: true,
       onOk: async () => {
         await invoke("delete_account", { accountId: target.id });
       },
@@ -3423,6 +3524,7 @@ function showTidyModal() {
         title: t("clearDataTitle"),
         bodyHtml: `<p>${t("clearDataBody", { name: escapeHtml(account.name) })}</p>`,
         okLabel: t("clearProfileData"),
+        danger: true,
         onOk: async () => {
           await invoke("clear_account_data", { accountId: account.id });
           toast(t("clearDataDone"));
@@ -3434,6 +3536,7 @@ function showTidyModal() {
         title: t("deleteAccountTitle"),
         bodyHtml: `<p>${t("deleteAccountBody", { name: escapeHtml(account.name) })}</p>`,
         okLabel: t("delete"),
+        danger: true,
         onOk: async () => {
           await invoke("delete_account", { accountId: account.id });
         },

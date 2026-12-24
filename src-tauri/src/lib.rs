@@ -1,6 +1,7 @@
 mod altroute;
 mod autoapprove;
 mod autofill;
+mod avatar;
 mod backup;
 mod cookie;
 mod diag;
@@ -42,9 +43,9 @@ use tauri_plugin_dialog::DialogExt;
 
 const HOME_URL: &str = "https://muse.ai/";
 /// Hermes Agent shell chrome the account webview must never
-/// cover: 64px icon rail + 264px panel column, 52px top bar,
+/// cover: 54px icon rail + 290px panel column, 52px top bar,
 /// 28px status strip (src/styles.css grid). Keep in sync.
-const SIDEBAR_WIDTH: f64 = 328.0;
+const SIDEBAR_WIDTH: f64 = 344.0;
 const TOPBAR_HEIGHT: f64 = 52.0;
 const STATUS_STRIP_HEIGHT: f64 = 28.0;
 /// Browser arguments for every webview on Windows. They must be identical
@@ -238,6 +239,8 @@ struct AppState {
     /// Live per-account agent status from page signals (memory
     /// only; unknown after restart until pages report again).
     agent_radar: Mutex<radar::Tracker>,
+    /// Taken after `store` where both are needed, never before it.
+    avatars: Mutex<avatar::Avatars>,
     /// Kind of the last route that actually applied, so the
     /// activity log records route *changes* — not the startup
     /// restore or same-kind auto-reconnects.
@@ -277,6 +280,10 @@ struct AccountSnapshot {
     /// Unix seconds when the current agent status began; null
     /// while unknown.
     status_since: Option<u64>,
+    /// Revision of the stored Muse avatar; the shell fetches the
+    /// picture itself with `account_avatar` when this changes. Null
+    /// while locked or unknown.
+    avatar: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -502,6 +509,7 @@ fn snapshot(app: &AppHandle) -> Snapshot {
     let radar = state.agent_radar.lock().unwrap();
     let now = now_secs();
     let store = state.store.lock().unwrap();
+    let avatars = state.avatars.lock().unwrap();
     Snapshot {
         accounts: store
             .state
@@ -525,6 +533,10 @@ fn snapshot(app: &AppHandle) -> Snapshot {
                     },
                     agent_status,
                     status_since,
+                    avatar: avatars
+                        .revision(&account.id)
+                        .filter(|_| !locked)
+                        .map(str::to_string),
                     account: account.clone(),
                 }
             })
@@ -1290,6 +1302,13 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                             let _ = store.save_state();
                         }
                     }
+                    drop(store);
+                    schedule_avatar(&app_load, &account_id);
+                }
+                // Signed out inside the page: the next person to sign in
+                // must not start with the last one's picture.
+                if looks_like_sign_in_url(payload.url().as_str()) {
+                    forget_avatar(&app_load, &account_id);
                 }
                 // Re-assert the live autofill value after every
                 // load: the init script's baked seed can be stale
@@ -1590,6 +1609,98 @@ fn live_muse_page(app: &AppHandle, account_id: &str) -> Option<(tauri::Webview, 
     let webview = app.get_webview(&account_label(account_id))?;
     let url = webview.url().ok()?;
     autoapprove::host_allowed(&url, test_home_active()).then_some((webview, url))
+}
+
+fn schedule_avatar(app: &AppHandle, account_id: &str) {
+    let state = app.state::<AppState>();
+    let mut avatars = state.avatars.lock().unwrap();
+    avatars.schedule(account_id, std::time::Instant::now());
+}
+
+/// The account's session is gone or replaced: its picture may belong to
+/// somebody else now.
+fn forget_avatar(app: &AppHandle, account_id: &str) {
+    let state = app.state::<AppState>();
+    state.avatars.lock().unwrap().forget(account_id);
+}
+
+/// Look at the open pages whose turn it is. Sleeping accounts have no
+/// page and are left alone.
+fn refresh_due_avatars(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    // Pictures cannot load while the route is blocked, and a locked app
+    // leaves account pages alone.
+    if *state.locked.lock().unwrap() || !state.machine.lock().unwrap().traffic_allowed() {
+        return;
+    }
+    let due = state
+        .avatars
+        .lock()
+        .unwrap()
+        .take_due(std::time::Instant::now());
+    for (account_id, failed) in due {
+        tauri::async_runtime::spawn(refresh_avatar(app.clone(), account_id, failed));
+    }
+}
+
+async fn refresh_avatar(app: AppHandle, account_id: String, failed: usize) {
+    // Not on a Muse page: the next page load schedules again.
+    let Some((_, url)) = live_muse_page(&app, &account_id) else {
+        return;
+    };
+    // Muse can switch to its sign-in screen without a page load.
+    if looks_like_sign_in_url(url.as_str()) {
+        forget_avatar(&app, &account_id);
+        emit_state(&app);
+        return;
+    }
+    let state = app.state::<AppState>();
+    let epoch = state.avatars.lock().unwrap().epoch();
+    let picture = pull_avatar(&app, &account_id).await;
+    let changed = {
+        let mut avatars = state.avatars.lock().unwrap();
+        avatars.looked(
+            &account_id,
+            failed,
+            picture.is_some(),
+            std::time::Instant::now(),
+        );
+        picture.is_some_and(|url| avatars.put(&account_id, &url, epoch))
+    };
+    if changed {
+        emit_state(&app);
+    }
+}
+
+async fn pull_avatar(app: &AppHandle, account_id: &str) -> Option<String> {
+    let page = || {
+        live_muse_page(app, account_id)
+            .filter(|(_, url)| !looks_like_sign_in_url(url.as_str()))
+            .map(|(webview, _)| webview)
+    };
+    let start = avatar::start_script(test_home_active());
+    let started = eval_for_result(&page()?, &start, PAGE_REPLY_LIMIT).await?;
+    if started != "true" {
+        return None;
+    }
+    // Room for decoding or refetching the picture.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let read = avatar::read_script(test_home_active());
+    let raw = eval_for_result(&page()?, &read, PAGE_REPLY_LIMIT).await?;
+    avatar::parse(&raw)
+}
+
+/// The account's stored picture as a PNG data URL. Kept out of the
+/// snapshot, which is sent far more often than a picture changes.
+#[tauri::command]
+async fn account_avatar(app: AppHandle, account_id: String) -> Option<String> {
+    let state = app.state::<AppState>();
+    if *state.locked.lock().unwrap() {
+        return None;
+    }
+    let avatars = state.avatars.lock().unwrap();
+    avatars.revision(&account_id)?;
+    avatars.get(&account_id)
 }
 
 fn set_phase(app: &AppHandle, event: Event) -> Phase {
@@ -2343,6 +2454,14 @@ async fn switch_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
             radar.mark_viewed(&account_id, now_secs());
         }
     }
+    {
+        // A hidden page may not have painted its avatar at all.
+        let state = app.state::<AppState>();
+        let mut avatars = state.avatars.lock().unwrap();
+        if avatars.revision(&account_id).is_none() {
+            avatars.schedule(&account_id, std::time::Instant::now());
+        }
+    }
     if was_sleeping {
         record_activity(&app, "account-wake", Some(&account_id), "");
     }
@@ -2561,6 +2680,7 @@ async fn delete_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
         let _ = std::fs::remove_dir_all(dir);
     }
     close_auth_popups(&app);
+    forget_avatar(&app, &account_id);
     app.state::<AppState>()
         .agent_radar
         .lock()
@@ -3327,6 +3447,7 @@ async fn clear_account_data(app: AppHandle, account_id: String) -> Result<Snapsh
         }
         store.save_state()?;
     }
+    forget_avatar(&app, &account_id);
     // Recreate the permanent webview with a clean profile. It stays
     // hidden while the route is blocked or a modal is open.
     create_account_webview(&app, &account)?;
@@ -3449,6 +3570,7 @@ async fn import_cookie(
         create_account_webview(&app, &account)?;
     }
     apply_cookies_to_webview(&app, &account_id, &cookies)?;
+    forget_avatar(&app, &account_id);
     if app
         .state::<AppState>()
         .machine
@@ -3481,6 +3603,7 @@ async fn apply_stored_cookie(app: AppHandle, account_id: String) -> Result<Snaps
         }
     };
     apply_cookies_to_webview(&app, &account_id, &cookies)?;
+    forget_avatar(&app, &account_id);
     if app
         .state::<AppState>()
         .machine
@@ -3520,6 +3643,7 @@ async fn remove_stored_cookie(app: AppHandle, account_id: String) -> Result<Snap
             let _ = webview.delete_cookie(cookie);
         }
     }
+    forget_avatar(&app, &account_id);
     emit_state(&app);
     Ok(snapshot(&app))
 }
@@ -3636,7 +3760,7 @@ fn clamp_bounds(x: f64, y: f64, width: f64, height: f64, inner_w: f64, inner_h: 
     let inner_h = finite(inner_h, 800.0);
     // x may legitimately be the rail width alone: a collapsed
     // column (wide) or a closed drawer (narrow) leaves only the
-    // 44px rail beside the page. The top bar (y) and the status
+    // 54px rail beside the page. The top bar (y) and the status
     // strip (bottom) stay protected, plus the window edges.
     let x = x.clamp(0.0, (inner_w - 50.0).max(0.0));
     let y = y.clamp(TOPBAR_HEIGHT, (inner_h - 50.0).max(TOPBAR_HEIGHT));
@@ -4364,6 +4488,7 @@ async fn reset_app_data(app: AppHandle) -> Result<Snapshot, String> {
     }
     *app.state::<AppState>().locked.lock().unwrap() = false;
     app.state::<AppState>().agent_radar.lock().unwrap().clear();
+    app.state::<AppState>().avatars.lock().unwrap().clear();
     close_auth_popups(&app);
     // Reset state carries the default hotkey; re-register so the
     // pre-reset shortcut does not keep working until restart.
@@ -4741,6 +4866,7 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
             if let Some(webview) = app.get_webview(&account_label(&account.id)) {
                 let _ = webview.close();
             }
+            forget_avatar(&app, &account.id);
         }
     }
     close_auth_popups(&app);
@@ -4923,6 +5049,7 @@ fn monitor_loop(app: AppHandle) {
             if tick.is_multiple_of(900) {
                 clear_page_caches(&app);
             }
+            refresh_due_avatars(&app);
             let state = app.state::<AppState>();
             // Radar: derived stuck appears with time alone, so push
             // a snapshot at the crossing instead of waiting for an
@@ -5304,6 +5431,10 @@ pub fn run() {
                     isolation::effective(&store.state.isolation, &store.state.route, selected);
                 windows_browser_args(eff.language.as_deref())
             };
+            let avatars = avatar::Avatars::load(
+                store.data_dir(),
+                store.state.accounts.iter().map(|a| a.id.as_str()),
+            );
             app.manage(AppState {
                 store: Mutex::new(store),
                 machine: Mutex::new(machine),
@@ -5325,6 +5456,7 @@ pub fn run() {
                 media_once: Mutex::new(std::collections::HashMap::new()),
                 media_prompted: Mutex::new(std::collections::HashMap::new()),
                 agent_radar: Mutex::new(radar::Tracker::default()),
+                avatars: Mutex::new(avatars),
                 last_applied_route_kind: Mutex::new(None),
                 #[cfg(target_os = "windows")]
                 browser_args: browser_args.clone(),
@@ -5481,6 +5613,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            account_avatar,
             set_route,
             retry_route,
             check_ip,

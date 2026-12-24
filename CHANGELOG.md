@@ -5,6 +5,17 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **New look.** The desktop shell is redrawn after the current Hermes
+  Agent app: navy (or pale lavender) canvas with fine grain and a shaft
+  of light, one rounded panel, thin Oswald titles, bright blue for the
+  open account and main buttons, roomier rows. Status colours are real
+  colours again, delete buttons are red, and each account's **…** menu
+  is always visible. Everything stays where it was.
+- **Muse pictures in the account list.** An account shows the avatar
+  its Muse has on muse.ai instead of a letter. The last picture is kept
+  on this computer (never in backups) so sleeping accounts show it, and
+  it goes when the account or its data is cleared. If the picture cannot
+  be read, the letter stays. Not proven on live muse.ai yet.
 - **Auto approve (desktop, optional).** Per account and off by
   default: open the account's menu → **Auto approve** and choose
   what may be allowed without you — a website or action, one chat,

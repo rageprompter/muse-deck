@@ -180,6 +180,22 @@ for local smoke tests only; any other value is ignored.
   webview only. Account webviews match no capability and cannot call
   Tauri commands.
 
+## Muse avatars
+
+`src-tauri/src/avatar.rs` pulls each account's Muse picture for the
+shell. Account pages still have no IPC: the monitor loop evaluates
+`avatar/page.js` in the page (6 s after a load, backing off while
+nothing is found, then every 30 minutes) and a second eval collects a
+96x96 PNG. The page is untrusted, so Rust accepts only a small PNG data
+URL of exactly that size, and any doubt (two different pictures, a
+blank one, an unreadable image) means the shell keeps the initial.
+Pictures live in `avatars/<account id>.txt` in the app data dir, outside
+`state.json` and backups, and are removed with the account, its data or
+its cookies. Snapshots carry a short revision only; the `account_avatar`
+command returns the picture, and neither says anything while locked.
+The avatar's markup is known only from the vendored auto approve script,
+so this is unproven on live muse.ai.
+
 ## Auto approve
 
 Optional, per account, off by default (`src-tauri/src/autoapprove.rs`,
