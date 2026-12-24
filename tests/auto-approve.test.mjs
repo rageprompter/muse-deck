@@ -247,6 +247,8 @@ function makePage({
   const hook = () => ctx.__museDeckApprove;
   return {
     ctx, body, counts, disk, timers, listeners, hook,
+    // In-page navigation, as muse does between chats.
+    go: (path) => void (ctx.location.pathname = path),
     ready() {
       document.readyState = "interactive";
       fire(new PageEvent("DOMContentLoaded"));
@@ -599,6 +601,192 @@ const payment = (id) => ({
   await page.tick(3000);
   assert.deepEqual([buy.allow.clicks, visit.allow.clicks], [0, 1]);
   ok("a purchase without an approval id is left to muse's own button");
+}
+
+// ---- Everything in the open chat ----
+
+const CHAT_A = "4eac091d-1341-4b61-bf57-a3ee34d5cb80";
+const CHAT_B = "9f4dc6bd-73b3-4a40-a9ba-2970f13f8c66";
+const inA = { ...SETTINGS, threads: [{ id: "t", thread: CHAT_A, name: "A", on: true }] };
+const threadPage = (id) => makePage({ href: `https://muse.ai/thread/${id}` });
+const web = (id) => ({ approvalId: id, policySubject: "connector.browser.page.open" });
+const plain = { body: "" }; // a card in its own chat names no source
+
+{
+  const page = threadPage(CHAT_A);
+  page.apply(inA);
+  const site1 = addCard(page, "Access one.example", { ...plain, approval: web("w-1") });
+  await page.tick(LONG);
+  assert.ok(site1.allow.clicks > 0); // it lingers here, so it is retried
+  site1.card.remove();
+  const mail = addCard(page, "Send the report", {
+    ...plain, approval: { approvalId: "m-1", policySubject: "connector.gmail.users.messages.send" },
+  });
+  await page.tick(LONG);
+  assert.ok(mail.allow.clicks > 0);
+  mail.card.remove();
+  assert.equal(page.status().thread.thread, CHAT_A);
+
+  const held = [
+    addCard(page, "Pay 10 USD to Shop", { ...plain, approval: payment("p-1") }),
+    addCard(page, "Access two.example", { approval: web("w-2") }), // names chat "Trip"
+    addCard(page, "Access three.example", plain), // no approval data
+  ];
+  const panel = addCard(page, "Access four.example", { ...plain, approval: web("w-4") });
+  panel.card.setAttribute("data-hatch-approval-surface", "panel");
+  await page.tick(LONG);
+  assert.deepEqual([...held, panel].map((c) => c.allow.clicks), [0, 0, 0, 0]);
+  ok("a trusted open chat approves its own cards, never purchases or other chats' cards");
+}
+
+{
+  const page = threadPage(CHAT_B);
+  page.apply(inA);
+  const other = addCard(page, "Access one.example", { ...plain, approval: web("w-1") });
+  await page.tick(LONG);
+  assert.equal(other.allow.clicks, 0);
+  // The address changes first; the old chat's card lingers for a while.
+  page.go(`/thread/${CHAT_A}`);
+  await page.tick(LONG);
+  assert.equal(other.allow.clicks, 0, "a card of the previous chat stays with that chat");
+  page.go("/");
+  assert.equal(page.status().thread, null);
+  const home = addCard(page, "Access five.example", { ...plain, approval: web("w-5") });
+  await page.tick(LONG);
+  assert.equal(home.allow.clicks, 0);
+  ok("switching chats never carries trust over");
+}
+
+{
+  // A card that appears right as the address changes may still be the old chat's.
+  const page = threadPage(CHAT_B);
+  page.apply(inA);
+  await page.tick(LONG);
+  page.go(`/thread/${CHAT_A}`);
+  const late = addCard(page, "Access one.example", { ...plain, approval: web("w-1") });
+  await page.tick(2500);
+  assert.equal(late.allow.clicks, 0);
+  late.card.remove();
+  const mine = addCard(page, "Access two.example", { ...plain, approval: web("w-2") });
+  await page.tick(5000);
+  assert.ok(mine.allow.clicks > 0);
+  ok("a chat has to settle before its trust applies");
+}
+
+{
+  // Muse's "Always allow" would outlive the chat.
+  const page = threadPage(CHAT_A);
+  page.apply(inA);
+  const { card, allow } = addCard(page, "Access one.example", { ...plain, approval: web("w-1") });
+  const always = new El("button", {}, [], "Always allow");
+  card.children[1].append(always);
+  // Muse may also keep it in a menu, which must not even be opened.
+  const other = addCard(page, "Access four.example", { ...plain, approval: web("w-4") });
+  const menu = new El("button", { "aria-haspopup": "menu" }, [], "More options");
+  let opened = 0;
+  menu.dispatchEvent = () => void opened++;
+  other.card.children[1].append(menu);
+  await page.tick(LONG);
+  assert.ok(allow.clicks > 0);
+  assert.equal(always.clicks, 0);
+  assert.ok(other.allow.clicks > 0);
+  assert.equal(opened, 0);
+  other.card.remove();
+
+  const only = addCard(page, "Access two.example", { ...plain, approval: web("w-2") });
+  only.allow.text = "Always allow";
+  card.remove();
+  await page.tick(LONG);
+  assert.equal(only.allow.clicks, 0);
+  page.apply({ ...inA, enabled: false });
+  const off = addCard(page, "Access three.example", { ...plain, approval: web("w-3") });
+  await page.tick(LONG);
+  assert.equal(off.allow.clicks, 0);
+  ok("chat trust uses allow once, and stops when switched off");
+}
+
+{
+  // Wherever a card was first shown is where it belongs, however briefly.
+  for (const [from, wait] of [["/", 60_000], [`/thread/${CHAT_B}`, 2500]]) {
+    const page = makePage({ href: `https://muse.ai${from}` });
+    page.apply(inA);
+    const { allow } = addCard(page, "Access one.example", { ...plain, approval: web("w-1") });
+    await page.tick(wait);
+    page.go(`/thread/${CHAT_A}`);
+    await page.tick(LONG);
+    assert.equal(allow.clicks, 0, from);
+  }
+  const page = threadPage(CHAT_B);
+  page.apply(inA);
+  const busy = addCard(page, "Access one.example", { ...plain, approval: web("w-1") });
+  busy.allow.text = "Working";
+  await page.tick(LONG);
+  page.go(`/thread/${CHAT_A}`);
+  busy.allow.text = "Allow once";
+  await page.tick(LONG);
+  assert.equal(busy.allow.clicks, 0);
+
+  // A visit shorter than the timer is caught by the navigation event.
+  const quick = threadPage(CHAT_A);
+  let navigated;
+  quick.ctx.navigation = { addEventListener: (type, fn) => type === "currententrychange" && (navigated = fn) };
+  quick.apply(inA);
+  await quick.tick(LONG);
+  quick.go(`/thread/${CHAT_B}`);
+  navigated();
+  const stray = addCard(quick, "Access one.example", { ...plain, approval: web("w-1") });
+  // The fake DOM reports no mutations, so mark the card as the bridge would.
+  stray.card.setAttribute("data-maa-approval-id", "w-1");
+  await quick.tick(200);
+  quick.go(`/thread/${CHAT_A}`);
+  navigated();
+  await quick.tick(LONG);
+  assert.equal(stray.allow.clicks, 0);
+  ok("a card first shown elsewhere never counts as this chat's");
+}
+
+{
+  const clicks = async (title, { body = "", policy = "connector.browser.page.open", wrap, label } = {}) => {
+    const page = threadPage(CHAT_A);
+    page.ctx.document.title = "Trip - Muse";
+    page.apply(inA);
+    const { card, allow } = addCard(page, title, { body, approval: { approvalId: "x-1", policySubject: policy } });
+    if (label) allow.text = label;
+    if (wrap) {
+      card.remove();
+      page.body.append(new El("div", wrap, [card]));
+    }
+    await page.tick(LONG);
+    return allow.clicks;
+  };
+  const web1 = "Access one.example";
+  assert.ok(await clicks(web1));
+  assert.ok(await clicks(web1, { body: "This task is from Trip." }), "names its own chat");
+  for (const body of [
+    "This task is from Work.", "This task is from .NET migration.", "This task is from Work",
+    "This is for the scheduled task .env backup.", "This task is from Trip. This task is from Work.",
+    "Tugas ini berasal dari Kerja.",
+  ]) assert.equal(await clicks(web1, { body }), 0, body);
+  assert.equal(await clicks(web1, { wrap: { "data-hatch-background-approval-surface": "true" } }), 0);
+  assert.equal(await clicks(web1, { wrap: { "data-hatch-approval-surface": "panel" } }), 0);
+  assert.equal(await clicks(web1, { label: "Selalu izinkan" }), 0);
+  for (const title of [
+    "Open checkout on shop.example", "Buy 2 tickets and open shop.example", "Pay 50 USD to Shop",
+    "Submit payment of $50", "Bayar Rp50.000 ke Toko",
+  ]) assert.equal(await clicks(title, { policy: "connector.browser.page.click" }), 0, title);
+  ok("chat trust holds unclear sources, background cards and anything that reads like paying");
+}
+
+{
+  const page = threadPage(CHAT_A);
+  page.apply(SETTINGS);
+  const { allow } = addCard(page, "Access one.example", { ...plain, approval: web("w-1") });
+  await page.tick(LONG);
+  assert.equal(allow.clicks, 0);
+  page.apply(inA);
+  await page.tick(1000);
+  assert.ok(allow.clicks > 0);
+  ok("trusting the chat answers a card that is already waiting");
 }
 
 // ---- Purchases and actions ----

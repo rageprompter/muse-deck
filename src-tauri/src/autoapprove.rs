@@ -84,6 +84,34 @@ pub struct ChatRule {
     pub on: bool,
 }
 
+/// Trust in one whole chat, known by the id in its address
+/// (`muse.ai/thread/<uuid>`). `name` is only a label for the user.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRule {
+    #[serde(default)]
+    pub id: String,
+    pub thread: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenThread {
+    pub thread: String,
+    pub name: String,
+}
+
+/// The one spelling the page compares with, or None for anything that is
+/// not a chat id.
+fn thread_id(raw: &str) -> Option<String> {
+    let id = uuid::Uuid::try_parse(raw).ok()?.hyphenated().to_string();
+    raw.eq_ignore_ascii_case(&id).then_some(id)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -96,6 +124,7 @@ pub struct Settings {
     pub sites: Vec<SiteRule>,
     pub actions: Vec<ActionRule>,
     pub chats: Vec<ChatRule>,
+    pub threads: Vec<ThreadRule>,
 }
 
 impl Default for Settings {
@@ -109,6 +138,7 @@ impl Default for Settings {
             sites: Vec::new(),
             actions: Vec::new(),
             chats: Vec::new(),
+            threads: Vec::new(),
         }
     }
 }
@@ -150,6 +180,8 @@ pub struct PageStatus {
     pub pending: Vec<PendingItem>,
     pub log: Vec<LogItem>,
     pub chats: Vec<String>,
+    /// The chat open in the page, if its address names one.
+    pub thread: Option<OpenThread>,
 }
 
 /// Bidi controls can make a displayed name read as a different one.
@@ -297,6 +329,24 @@ pub fn sanitize(settings: Settings) -> Settings {
             ..rule
         })
         .collect();
+    let mut seen = HashSet::new();
+    let threads = settings
+        .threads
+        .into_iter()
+        .filter_map(|rule| {
+            Some(ThreadRule {
+                thread: thread_id(&rule.thread)?,
+                name: clean(&rule.name, MAX_CHAT),
+                ..rule
+            })
+        })
+        .filter(|rule| seen.insert(rule.thread.clone()))
+        .take(MAX_LIST)
+        .map(|rule| ThreadRule {
+            id: clean_id(&rule.id, &mut ids),
+            ..rule
+        })
+        .collect();
     let mode = if settings.mode == "all" {
         "all"
     } else {
@@ -307,6 +357,7 @@ pub fn sanitize(settings: Settings) -> Settings {
         sites,
         actions,
         chats,
+        threads,
         ..settings
     }
 }
@@ -478,6 +529,13 @@ pub fn parse_status(raw: &str) -> Option<PageStatus> {
             .filter(|c| !c.is_empty())
             .take(MAX_STATUS_CHATS)
             .collect(),
+        thread: value["thread"]["thread"]
+            .as_str()
+            .and_then(thread_id)
+            .map(|thread| OpenThread {
+                thread,
+                name: text(&value["thread"], "name", MAX_CHAT),
+            }),
     })
 }
 
@@ -767,5 +825,29 @@ mod tests {
         }
         assert!(check("http://127.0.0.1:9000/", true));
         assert!(!check("http://127.0.0.1:9000/", false));
+    }
+
+    #[test]
+    fn chat_ids_are_checked_and_deduplicated() {
+        const ID: &str = "4eac091d-1341-4b61-bf57-a3ee34d5cb80";
+        let raw = json!({ "threads": [
+            { "thread": ID.to_uppercase(), "name": "Trip\u{202E}", "on": true },
+            { "thread": ID, "name": "again", "on": true },
+            { "thread": "", "on": true },
+            { "thread": "../x", "on": true },
+            { "thread": ID.replace('-', ""), "on": true },
+        ]});
+        let s = sanitize(serde_json::from_value(raw).unwrap());
+        assert_eq!(s.threads.len(), 1);
+        assert_eq!(s.threads[0].thread, ID);
+        assert_eq!(s.threads[0].name, "Trip");
+
+        let status = |thread: Value| parse_status(&json!({ "thread": thread }).to_string());
+        let open = status(json!({ "thread": ID, "name": "Trip" }))
+            .unwrap()
+            .thread;
+        assert_eq!(open.unwrap().thread, ID);
+        assert!(status(json!({ "thread": "x" })).unwrap().thread.is_none());
+        assert!(status(Value::Null).unwrap().thread.is_none());
     }
 }

@@ -193,7 +193,8 @@ summary:focus-visible, textarea:focus-visible, a:focus-visible,
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
-button:disabled, .btn:disabled, .mini-btn:disabled, .switch:disabled {
+button:disabled, .btn:disabled, .mini-btn:disabled, .switch:disabled,
+.switch[aria-disabled="true"] {
   opacity: 0.45; cursor: default;
 }
 
@@ -2491,6 +2492,8 @@ summary:focus-visible, textarea:focus-visible, a:focus-visible,
 #modal .check-row { font-size: 0.8125rem; color: var(--ink); }
 #modal .check-row span { min-width: 0; }
 #modal .check-row small, .aa-meta, .aa-log small { display: block; font-size: 0.6875rem; font-weight: 400; color: var(--ink-2); }
+/* One line whatever the chat is called, so the dialog below never moves. */
+#modal #aa-thread-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #aa-actions-row { margin-left: 22px; }
 #aa-waiting-list .tidy-item { color: var(--ink); }
 #aa-waiting-list .btn { flex: 1 1 200px; min-height: 30px; white-space: normal; }

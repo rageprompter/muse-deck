@@ -10,6 +10,8 @@ All notable changes to Muse Deck. Release downloads and checksums are on
   what may be allowed without you — a website or action, one chat,
   or everything. Anything else waits in a list, with **just this
   once** for single decisions, and recent activity is shown.
+  **Approve everything in this chat** covers the chat that is open in
+  the account, by its address, and only while it is open.
   Purchases and checkouts are never automatic, whatever the mode;
   posts, messages, uploads and other actions need their own switch under
   "allow everything". A restored backup keeps the rules but leaves

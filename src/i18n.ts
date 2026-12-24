@@ -675,6 +675,16 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Only for this account, while it is awake. In the background it can take about a minute to react. Changes here save right away.",
     id: "Hanya untuk akun ini, selama akunnya bangun. Di latar belakang, reaksinya bisa telat sekitar satu menit. Perubahan di sini langsung tersimpan.",
   },
+  aaThread: { en: "Approve everything in this chat", id: "Setujui semua di chat ini" },
+  aaThreadNote: {
+    en: "Covers websites, posts, messages and uploads, never purchases. Only works while this chat is open.",
+    id: "Mencakup situs, postingan, pesan, dan upload, tapi tidak pernah pembelian. Hanya berlaku selama chat ini terbuka.",
+  },
+  aaThreadNone: {
+    en: "Open a chat in this account first.",
+    id: "Buka dulu salah satu chat di akun ini.",
+  },
+  aaWholeThread: { en: "Everything except purchases, only while this chat is open", id: "Semua kecuali pembelian, hanya selama chat ini terbuka" },
   aaWaiting: { en: "Waiting for you", id: "Menunggu kamu" },
   aaChecking: { en: "Checking the account…", id: "Memeriksa akun…" },
   aaAsleep: {

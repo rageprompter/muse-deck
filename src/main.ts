@@ -52,6 +52,14 @@ interface ChatRule {
   on: boolean;
 }
 
+/** One whole chat, known by the id in its address. */
+interface ThreadRule {
+  id: string;
+  thread: string;
+  name: string;
+  on: boolean;
+}
+
 /** Same shape as autoapprove::Settings in Rust. */
 interface AutoApproveSettings {
   enabled: boolean;
@@ -62,6 +70,7 @@ interface AutoApproveSettings {
   sites: SiteRule[];
   actions: ActionRule[];
   chats: ChatRule[];
+  threads: ThreadRule[];
 }
 
 /** Read from the account page, so every string is untrusted. */
@@ -93,6 +102,7 @@ interface ApprovalStatus {
   pending: ApprovalItem[];
   log: ApprovalLogItem[];
   chats: string[];
+  thread: { thread: string; name: string } | null;
 }
 
 interface AltProfileMeta {
@@ -1871,6 +1881,7 @@ const AUTO_APPROVE_DEFAULTS: AutoApproveSettings = {
   sites: [],
   actions: [],
   chats: [],
+  threads: [],
 };
 
 type TrustScope = "site" | "siteChat" | "action" | "actionChat" | "chat" | "once";
@@ -2010,6 +2021,12 @@ function trustScopes(item: ApprovalItem): TrustScope[] {
   return scopes;
 }
 
+/** Titles can repeat or say nothing, so part of the id is always shown. */
+function threadLabel(chat: { thread: string; name: string }): string {
+  const id = chat.thread.slice(0, 8);
+  return chat.name ? `${id} · ${chat.name}` : id;
+}
+
 function approvalLabel(item: { host: string; action: string; title: string; site: string }): string {
   if (item.site) return t("aaUploadTo", { site: item.site });
   return item.host || item.action || item.title || t("aaUnknownRequest");
@@ -2058,6 +2075,10 @@ function showAutoApproveModal(account: Account) {
       <div class="switch-row aa-first">
         <label for="aa-enabled"><strong>${t("aaEnable")}</strong><small>${t("aaSavesNow")}</small></label>
         <button id="aa-enabled" class="switch" type="button" role="switch" aria-checked="false" aria-describedby="aa-warning"><span class="thumb"></span></button>
+      </div>
+      <div id="aa-thread-row" class="switch-row aa-first hidden">
+        <label for="aa-thread"><strong id="aa-thread-label">${t("aaThread")}</strong><small id="aa-thread-name"></small><small id="aa-thread-note">${t("aaThreadNote")}</small></label>
+        <button id="aa-thread" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="aa-thread-label" aria-describedby="aa-thread-name aa-thread-note"><span class="thumb"></span></button>
       </div>
       <p id="aa-error" class="modal-error hidden" role="alert"></p>
       <section id="aa-waiting" class="aa-section" aria-labelledby="aa-waiting-title">
@@ -2112,6 +2133,7 @@ function showAutoApproveModal(account: Account) {
   });
 
   let status: ApprovalStatus | null = null;
+  let threadShown: ApprovalStatus["thread"] = null;
   let checked = false;
   let missed = 0;
   let pendingSaves = 0;
@@ -2144,6 +2166,19 @@ function showAutoApproveModal(account: Account) {
     $("aa-actions-row").classList.toggle("hidden", now.mode !== "all");
     $<HTMLInputElement>("aa-always").checked = now.preferAlways;
     $<HTMLInputElement>("aa-background").checked = now.openBackground;
+    // The switch acts on the chat named beside it, so both change together.
+    threadShown = status?.thread ?? null;
+    $("aa-thread-row").classList.toggle("hidden", !now.enabled || !checked || !status);
+    const button = $<HTMLButtonElement>("aa-thread");
+    // Not `disabled`: that would drop keyboard focus whenever a chat closes.
+    button.setAttribute("aria-disabled", String(!threadShown));
+    button.setAttribute(
+      "aria-checked",
+      String(now.threads.some((rule) => rule.on && rule.thread === threadShown?.thread)),
+    );
+    // Always one line, or the buttons below would move under the pointer.
+    const name = threadShown ? threadLabel(threadShown) : t("aaThreadNone");
+    if ($("aa-thread-name").textContent !== name) $("aa-thread-name").textContent = name;
   };
 
   const renderWaiting = () => {
@@ -2224,7 +2259,7 @@ function showAutoApproveModal(account: Account) {
 
   const renderRules = () => {
     const now = settings();
-    const sig = JSON.stringify([now.sites, now.actions, now.chats]);
+    const sig = JSON.stringify([now.sites, now.actions, now.chats, now.threads]);
     if (sig === rulesSig) return;
     rulesSig = sig;
     const chatsLabel = (chats: string[]) =>
@@ -2247,6 +2282,12 @@ function showAutoApproveModal(account: Account) {
         rule,
         label: rule.name,
         detail: t("aaWholeChat"),
+      })),
+      ...now.threads.map((rule) => ({
+        list: "threads" as const,
+        rule,
+        label: threadLabel(rule),
+        detail: t("aaWholeThread"),
       })),
     ];
     const box = $("aa-rules");
@@ -2363,6 +2404,20 @@ function showAutoApproveModal(account: Account) {
     const enabled = button.getAttribute("aria-checked") !== "true";
     button.setAttribute("aria-checked", String(enabled));
     void save((s) => ({ ...s, enabled }));
+  };
+  $("aa-thread").onclick = () => {
+    const open = threadShown;
+    if (!open) return;
+    const on = $("aa-thread").getAttribute("aria-checked") !== "true";
+    $("aa-thread").setAttribute("aria-checked", String(on));
+    // Off removes the rule: the switch would bring it back anyway.
+    void save((s) => ({
+      ...s,
+      threads: [
+        ...s.threads.filter((rule) => rule.thread !== open.thread),
+        ...(on ? [{ id: newRuleId(), ...open, on }] : []),
+      ],
+    }));
   };
   for (const mode of ["trusted", "all"] as const) {
     $(`aa-mode-${mode}`).onchange = () => void save((s) => ({ ...s, mode }));

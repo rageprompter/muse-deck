@@ -236,6 +236,19 @@ Safety limits:
   forge "This task is from ...". Remaining limit: a card with only a
   forged phrase, and no genuine one that upstream recognizes, still
   matches that chat.
+- "Everything in this chat" goes by the id in the open page's address
+  (`/thread/<uuid>`), which card text cannot forge. It covers only cards
+  with a readable approval id on that chat's own surface, not the panel
+  and not cards that name another source, or one that cannot be read. A
+  chat must be open for three seconds first, and a card stays tied to
+  the page it was first seen on, because muse changes the address before
+  it replaces the old cards. Titles that read like paying are held even
+  when muse's data does not call them a purchase. It always clicks
+  "Allow once": muse's "Always allow" would reach other chats, so a card
+  that offers nothing else is left to muse's own button. Remaining
+  limits: a card of the previous chat that first appears after the
+  address changed and stays over three seconds, and source phrases in
+  languages neither upstream nor the shim knows.
 - Importing a backup keeps the rules and forces `enabled` to false.
 
 Limits: with "prefer always allow" (the default, as upstream) the click

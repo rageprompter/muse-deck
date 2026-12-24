@@ -28,7 +28,7 @@ const MAX_LOG = 30;
 const MAX_CHATS = 200;
 // An unused "just this once" must not approve a similar card (maybe a purchase) much later.
 const ONCE_TTL_MS = 60 * 1000;
-const NO_STATUS = '{"ready":false,"approvals":0,"pending":[],"log":[],"chats":[]}';
+const NO_STATUS = '{"ready":false,"approvals":0,"pending":[],"log":[],"chats":[],"thread":null}';
 
 // Captured before page scripts run.
 const { parse, stringify } = JSON;
@@ -172,8 +172,9 @@ function save(changes) {
 
 // ---- sync: settings, memory only, always pushed by the app ----
 
-const OFF = { enabled: false, mode: 'trusted', preferAlways: true, openBackground: true, includeActions: false, lang: 'auto', sites: [], actions: [], chats: [] };
+const OFF = { enabled: false, mode: 'trusted', preferAlways: true, openBackground: true, includeActions: false, lang: 'auto', sites: [], actions: [], chats: [], threads: [] };
 let syncState = clone(OFF);
+let wantAlways = true;
 
 // Title -> permission type, learned by the vendored script (linkActionPolicy) for
 // rules saved without one. The app does not know about them, and the script learns
@@ -194,7 +195,7 @@ function normalize(raw) {
   if (!on) return clone(OFF);
   const rules = (value, field) => list(value)
     .filter(r => isObject(r) && typeof r[field] === 'string')
-    .map(r => ({ ...clone(r), on: r.on !== false, ...(field !== 'name' && { sub: r.sub === true, chats: strings(r.chats) }) }));
+    .map(r => ({ ...clone(r), on: r.on !== false, ...(field !== 'name' && field !== 'thread' && { sub: r.sub === true, chats: strings(r.chats) }) }));
   const flag = key => (typeof raw[key] === 'boolean' ? raw[key] : OFF[key]);
   return {
     ...clone(OFF),
@@ -205,6 +206,7 @@ function normalize(raw) {
     includeActions: flag('includeActions'),
     sites: rules(raw.sites, 'host'),
     chats: rules(raw.chats, 'name'),
+    threads: rules(raw.threads, 'thread'),
     actions: rules(raw.actions, 'title').map(a => (!a.policy && a.title && learnedPolicies.has(a.title) ? { ...a, policy: learnedPolicies.get(a.title) } : a)),
   };
 }
@@ -227,6 +229,86 @@ const chrome = {
     },
   },
 };
+
+// ---- the open chat ----
+
+// "Everything in this chat" goes by the address of the open chat, which card text
+// cannot forge, unlike the source name upstream reads from the card.
+const THREAD_RE = /^\/thread\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i;
+// Muse changes the address before it has replaced the cards of the previous chat.
+const THREAD_SETTLE_MS = 3000;
+const MAX_THREAD_CARDS = 2000;
+let thread = '';
+let threadSince = 0;
+const threadOfCard = new Map(); // approval id -> chat it was first seen in, '' for a page that is no chat
+
+const openThread = () => (THREAD_RE.exec(location.pathname)?.[1] ?? '').toLowerCase();
+const threadTrusted = id => !!id && syncState.threads.some(r => r.on && r.thread === id);
+
+// Muse's own "Always allow" outlives the chat, so it is never picked in a chat that
+// is trusted as a whole: that trust must not reach other chats.
+const alwaysAllowed = trusted => wantAlways && !trusted;
+
+// Every card counts, also one that cannot be approved now: it may linger into a chat
+// where it could be.
+function recordCards() {
+  for (const e of document.querySelectorAll('[data-maa-approval-id]')) {
+    const id = e.getAttribute('data-maa-approval-id');
+    if (!id || threadOfCard.has(id)) continue;
+    threadOfCard.set(id, thread);
+    if (threadOfCard.size > MAX_THREAD_CARDS) threadOfCard.delete(threadOfCard.keys().next().value);
+  }
+}
+
+function syncThread() {
+  const now = openThread();
+  if (now !== thread) {
+    thread = now;
+    threadSince = Date.now();
+  }
+  recordCards();
+  if (syncState.enabled) write(syncState, 'sync', { preferAlways: alwaysAllowed(threadTrusted(thread)) });
+}
+
+// Runs inside the address change, so cards not recorded yet are still the old chat's.
+function onNavigate() {
+  recordCards();
+  syncThread();
+}
+
+// What muse calls the open chat: its sidebar link, or the page title.
+function isOwnName(aam, name) {
+  const link = document.querySelector(`a[href="/thread/${thread}"]`);
+  const names = [
+    link?.querySelector('[title]')?.getAttribute('title'),
+    link?.textContent,
+    document.title,
+    text(document.title, 500).replace(/\s+[-–—|·]\s+Muse$/i, ''),
+  ];
+  return names.some(n => aam.cleanText(n) === name);
+}
+
+// Upstream's word list is short and skips cards that name a site. Holding a card too
+// many costs one click here; paying for one unseen does not undo.
+const PAY_RE = /\b(?:pay|payment|purchase|buy|order|check ?out|subscribe|subscription|donate|donation|top ?up|(?:mem)?bayar|pembayaran|(?:mem)?beli|pembelian|(?:ber)?langganan|donasi)\b|[$€£¥₹]\s?\d|\b(?:rp|idr|usd|eur)\.?\s?\d|\d\s?(?:usd|eur|idr)\b/i;
+
+// Only a card muse shows in the open chat itself: the approvals panel lists other
+// chats too, and a card that names another source belongs to that source.
+function inTrustedThread(aam, card) {
+  syncThread();
+  const id = card.approvalId;
+  if (!thread || !id || Date.now() - threadSince < THREAD_SETTLE_MS) return false;
+  const inChat = [...document.querySelectorAll('[data-maa-approval-id]')]
+    .some(e => e.getAttribute('data-maa-approval-id') === id
+      && e.closest('[data-hatch-approval-surface]')?.getAttribute('data-hatch-approval-surface') === 'chat'
+      && !e.closest('[data-hatch-approval-surface="panel"], [data-hatch-background-approval-surface="true"]'));
+  if (!inChat) return false;
+  if (threadOfCard.get(id) !== thread || !threadTrusted(thread)) return false;
+  if (card.unclearSource || (card.chat && !isOwnName(aam, card.chat))) return false;
+  if (aam.isPurchase(card) || aam.isPurchase({ title: card.title }) || PAY_RE.test(card.title)) return false;
+  // As upstream: an action muse's data cannot vouch for may be a checkout.
+  return card.purchase === false;
+}
 
 // ---- one press, one approval ----
 
@@ -267,25 +349,34 @@ const SOURCE_QUOTED_RE = /[「『“"]([^」』”"]+)[」』”"]/;
 // text other people wrote: a mail saying "This task is from Work." would borrow the
 // trust given to that chat. Two names mean the source is not known. The lookahead
 // also finds a phrase that starts inside another one's match.
-function hasConflictingSources(body) {
+function sourceNames(body) {
   const nameAt = new Map(); // start -> name; the first pattern wins, as upstream
   for (const re of SOURCE_RES) {
     for (const m of body.matchAll(new RegExp('(?=' + re.source + ')', re.flags + 'g'))) {
       if (!nameAt.has(m.index)) nameAt.set(m.index, (m[1].match(SOURCE_QUOTED_RE)?.[1] ?? m[1]).trim());
     }
   }
-  return new Set(nameAt.values()).size > 1;
+  return new Set(nameAt.values());
 }
+
+// Phrases that announce a source even where no name can be read from them.
+const LOOSE_SOURCE_RE = /\bthis task\b.{0,12}\bfrom\b|\bscheduled task\b|\btugas (?:ini|terjadwal)\b/i;
+
+// Without muse's data, a label upstream does not know can pass for "Allow once".
+const ALWAYS_WORD_RE = /\b(?:always|selalu|siempre|sempre|toujours|immer)\b/i;
 
 // Wraps the two upstream decisions before content.js can use them. content.js asks
 // both again on fresh data right before it clicks.
 function harden(aam, guard) {
-  const { parseCard, isPurchase } = aam;
+  const { parseCard, isPurchase, clickTarget } = aam;
   const { canAutoApprove } = guard;
   aam.parseCard = (body, heading, policy, site) => {
     const card = parseCard(body, heading, policy, site);
     // No chat: neither a trusted chat nor a rule limited to a chat matches.
-    if (hasConflictingSources(aam.cleanText(body))) card.chat = '';
+    const source = aam.cleanText(body);
+    const names = sourceNames(source);
+    if (names.size > 1) card.chat = '';
+    if (!card.chat && (names.size || LOOSE_SOURCE_RE.test(source))) card.unclearSource = true;
     // A mail titled "... visit example.com" is not a request to open that site, and
     // reading it as one would skip the separate switch for actions.
     if (!card.host || !/^connector\.(?!browser\.)/.test(policy || '')) return card;
@@ -294,6 +385,13 @@ function harden(aam, guard) {
   // Without muse's data only the wording is left to tell a purchase, and upstream skips
   // the wording for a card that names a site ("Open checkout on shop.example").
   aam.isPurchase = card => isPurchase(card) || (card.purchase == null && isPurchase({ title: card.title }));
+  // Upstream falls back to "Always allow" when a card has no other button.
+  aam.clickTarget = (buttons, preferAlways) => {
+    if (!threadTrusted(openThread())) return clickTarget(buttons, preferAlways);
+    const once = buttons?.once;
+    if (!once || (!buttons.data && ALWAYS_WORD_RE.test(`${once.getAttribute('aria-label') ?? ''} ${once.textContent}`))) return null;
+    return once;
+  };
   guard.canAutoApprove = (settings, card, onceOnly) => {
     const key = aam.cardKey(card);
     remember(latestRead, key, card);
@@ -302,7 +400,9 @@ function harden(aam, guard) {
     // Upstream's "all" mode takes uploads to any site along with websites. Sending a
     // file out is an action like posting is, so it needs the same separate switch.
     const looseUpload = settings.mode === 'all' && !settings.includeActions && !card.host && card.site;
-    return canAutoApprove(looseUpload ? { ...settings, mode: 'trusted' } : settings, card, once);
+    // Asked first, so that every card is tied to the chat it was seen in.
+    const byThread = inTrustedThread(aam, card);
+    return byThread || canAutoApprove(looseUpload ? { ...settings, mode: 'trusted' } : settings, card, once);
   };
 }
 
@@ -322,6 +422,10 @@ function start() {
     if (loadCore.length !== 3) throw new Error('loader and shim do not match');
     core = loadCore(chrome, quietConsole, harden);
     loadBridge(quietConsole);
+    setInterval(syncThread, 500);
+    window.addEventListener('popstate', syncThread);
+    // Fires during pushState; engines without it are left to the timer.
+    window.navigation?.addEventListener('currententrychange', onNavigate);
   } catch (error) {
     core = null;
     warn('could not start', error);
@@ -388,6 +492,7 @@ function status(forUser) {
       pending: core && syncState.enabled ? pendingItems.slice(0, MAX_PENDING).map(item => pendingView(item, forUser === true)) : [],
       log: list(state.log).slice(0, MAX_LOG).map(logView),
       chats: strings(state.museChats).slice(0, MAX_CHATS).map(name => text(name, 200)),
+      thread: openThread() ? { thread: openThread(), name: text(document.title, 200) } : null,
     });
   } catch {
     return NO_STATUS;
@@ -397,6 +502,9 @@ function status(forUser) {
 function apply(settings) {
   try {
     const next = normalize(settings);
+    wantAlways = next.preferAlways;
+    const open = openThread();
+    next.preferAlways = alwaysAllowed(!!open && next.threads.some(r => r.on && r.thread === open));
     if (!next.enabled) write(local(), 'local', { allowOnce: [] });
     write(syncState, 'sync', next);
     if (next.enabled) startWhenReady();

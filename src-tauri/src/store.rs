@@ -1263,6 +1263,12 @@ mod tests {
                 name: "Trip".into(),
                 on: true,
             }],
+            threads: vec![crate::autoapprove::ThreadRule {
+                id: "t1".into(),
+                thread: "4eac091d-1341-4b61-bf57-a3ee34d5cb80".into(),
+                name: "Trip".into(),
+                on: true,
+            }],
         };
         let dir = temp_dir();
         let keychain = FakeKeyStore::working();
