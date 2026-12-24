@@ -2477,3 +2477,30 @@ summary:focus-visible, textarea:focus-visible, a:focus-visible,
 .avatar { filter: grayscale(1) contrast(1.05); }
 .panel-head h2 { font-size: 1.3125rem; letter-spacing: 0; }
 .account-list .account-name { font-size: 0.8125rem; }
+
+/* ---------- auto approve dialog ---------- */
+#modal .aa-section { min-width: 0; margin: 6px 0 0; padding: 10px 0 0; border: none; border-top: 1px solid var(--hairline); }
+#modal .aa-section h4, #modal .aa-section legend { font-size: 0.8125rem; font-weight: 600; color: var(--ink); padding: 0; }
+/* A legend sits on the fieldset's border line unless it is floated. */
+#modal .aa-section legend { float: left; width: 100%; padding-bottom: 8px; }
+#modal .aa-section legend + * { clear: both; }
+#modal .aa-section .note { margin-top: 4px; }
+#modal .aa-section .note:empty { display: none; }
+#modal .aa-first { margin-top: 0; padding-top: 2px; border-top: none; }
+#modal .switch-row label strong { color: var(--ink); }
+#modal .check-row { font-size: 0.8125rem; color: var(--ink); }
+#modal .check-row span { min-width: 0; }
+#modal .check-row small, .aa-meta, .aa-log small { display: block; font-size: 0.6875rem; font-weight: 400; color: var(--ink-2); }
+#aa-actions-row { margin-left: 22px; }
+#aa-waiting-list .tidy-item { color: var(--ink); }
+#aa-waiting-list .btn { flex: 1 1 200px; min-height: 30px; white-space: normal; }
+#aa-waiting-list .btn-ghost { flex-basis: 100%; }
+.aa-rule { display: flex; align-items: center; gap: 10px; }
+.aa-rule .check-row { flex: 1; min-width: 0; }
+.aa-rule .mini-btn { padding: 6px; }
+.aa-add { display: flex; gap: 6px; }
+.aa-add input { flex: 1; min-width: 0; }
+.aa-add .btn { flex: none; }
+.aa-log { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 0.75rem; color: var(--ink); }
+.aa-log > span { min-width: 0; }
+.aa-log-result { flex: none; text-align: right; }

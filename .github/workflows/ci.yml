@@ -28,6 +28,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: node tests/auto-approve.test.mjs
       - run: node scripts/fetch-wireproxy.mjs
       - run: node scripts/fetch-xray.mjs
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check

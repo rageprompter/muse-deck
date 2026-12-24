@@ -180,6 +180,79 @@ for local smoke tests only; any other value is ignored.
   webview only. Account webviews match no capability and cannot call
   Tauri commands.
 
+## Auto approve
+
+Optional, per account, off by default (`src-tauri/src/autoapprove.rs`,
+`src-tauri/src/autoapprove/`). It clicks the allow button on approval
+cards the user has trusted. The matching logic is
+[Auto Approve for Muse](https://github.com/homieyangg/muse-auto-approve)
+(homieyangg, MIT), vendored unmodified; version, commit and license are
+in `autoapprove/vendor/`. It is not loaded as an extension because
+WebView2 has no extension toolbar or popup and the macOS/Linux webviews
+cannot load Chromium extensions.
+
+- `vendor/shared.js`, `guard.js`, `content.js` decide and click;
+  `vendor/bridge.js` reads muse's own approval data from React, which
+  is how checkouts are recognised in any language.
+- `shim.js` supplies an in-page stand-in for the few `chrome.*` calls
+  those scripts make, and is the only place Muse Deck adapts them. The
+  stand-in is a function-scope variable, never `window.chrome`.
+- `init_script` joins them into one initialization script for account
+  webviews (never auth popups). It installs only the hook
+  `window.__museDeckApprove`, and only in the main frame of `muse.ai`
+  or a subdomain over https. The host check runs before anything else,
+  storage included. The vendored scripts start on the first settings
+  with `enabled: true`.
+
+Data flow keeps account pages free of IPC. Settings go shell → Rust
+(sanitised, saved in `state.json`) → page through `eval`, after each
+page load and on every change; webviews are not recreated. Status goes
+the other way by pull only: while the dialog is open the shell polls
+`auto_approve_status` and Rust evaluates `status()` with a callback.
+The page's answer is untrusted: `parse_status` caps sizes and strips
+control and bidi characters, and the shell escapes it.
+
+Safety limits:
+
+- Purchases need an explicit "just this once", in every mode and under
+  every rule. An action card whose approval data cannot be read may be
+  a checkout, so it waits as well.
+- "Allow everything" covers website access only; other actions, file
+  uploads included, need `includeActions`. Upstream counts uploads as
+  website access; the shim does not.
+- "Just this once" is accepted only for a card that is waiting, lives in
+  page memory, is spent by one click, and is dropped after a minute or
+  on reload.
+- It is also bound to one approval. Upstream names a card by permission
+  type plus chat, so two payments can share a key; the shim remembers
+  the approval id that was shown and compares it on fresh data right
+  before the click. Without an id, a purchase is refused (the user
+  presses the button in muse) and any other card must keep its title.
+- `pagehide` switches the page off. The back/forward cache would
+  otherwise revive it with old settings; it stays off until the shell
+  pushes the current ones after the load.
+- A card whose text names two different source chats counts as having no
+  chat, so no chat-based rule matches: message text could otherwise
+  forge "This task is from ...". Remaining limit: a card with only a
+  forged phrase, and no genuine one that upstream recognizes, still
+  matches that chat.
+- Importing a backup keeps the rules and forces `enabled` to false.
+
+Limits: with "prefer always allow" (the default, as upstream) the click
+may be muse's own "Always allow", which muse remembers; turning auto
+approve off does not take that back. The hook is reachable by scripts running on muse.ai itself, as
+is the page's allow button, so this is a convenience, not a boundary
+against a compromised muse.ai. The activity log is kept in that page's
+`localStorage`. A sleeping account has no page, so nothing is
+approved. Android has no port. An extension copy under `extensions/`
+(Windows) must not run alongside: both would click the same cards with
+separate rules.
+
+`tests/auto-approve.test.mjs` runs the assembled script against a small
+fake DOM and pins the vendored files by SHA-256. It does not prove
+that live muse.ai pages still look like that; only the owner can check
+this with a signed-in account.
+
 ## Dialogs (the clipped-modal lesson)
 
 Shell dialogs live in the shell webview; account webviews are native

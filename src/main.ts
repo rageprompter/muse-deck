@@ -25,6 +25,74 @@ interface Account {
   agent_status?: unknown;
   /** Unix seconds when the current agent status began. */
   statusSince?: number | null;
+  autoApprove?: AutoApproveSettings;
+}
+
+interface SiteRule {
+  id: string;
+  host: string;
+  sub: boolean;
+  chats: string[];
+  on: boolean;
+}
+
+interface ActionRule {
+  id: string;
+  title: string;
+  policy?: string;
+  site?: string;
+  sub: boolean;
+  chats: string[];
+  on: boolean;
+}
+
+interface ChatRule {
+  id: string;
+  name: string;
+  on: boolean;
+}
+
+/** Same shape as autoapprove::Settings in Rust. */
+interface AutoApproveSettings {
+  enabled: boolean;
+  mode: "trusted" | "all";
+  preferAlways: boolean;
+  openBackground: boolean;
+  includeActions: boolean;
+  sites: SiteRule[];
+  actions: ActionRule[];
+  chats: ChatRule[];
+}
+
+/** Read from the account page, so every string is untrusted. */
+interface ApprovalItem {
+  key: string;
+  host: string;
+  chat: string;
+  title: string;
+  action: string;
+  policy: string;
+  site: string;
+  purchase: boolean;
+}
+
+interface ApprovalLogItem {
+  ts: number;
+  host: string;
+  chat: string;
+  title: string;
+  action: string;
+  site: string;
+  result: string;
+  kind: string;
+}
+
+interface ApprovalStatus {
+  ready: boolean;
+  approvals: number;
+  pending: ApprovalItem[];
+  log: ApprovalLogItem[];
+  chats: string[];
 }
 
 interface AltProfileMeta {
@@ -1789,6 +1857,600 @@ function showEmailModal(account: Account) {
   });
 }
 
+// ------------------------------------------------- auto approve
+// Rule building mirrors shared.js of muse-auto-approve (addSiteRule,
+// addActionRule, addChatRule), because that same file matches these
+// rules inside the page. Stricter in one place: see trustedChats.
+
+const AUTO_APPROVE_DEFAULTS: AutoApproveSettings = {
+  enabled: false,
+  mode: "trusted",
+  preferAlways: true,
+  openBackground: true,
+  includeActions: false,
+  sites: [],
+  actions: [],
+  chats: [],
+};
+
+type TrustScope = "site" | "siteChat" | "action" | "actionChat" | "chat" | "once";
+
+function newRuleId(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+/** Accepts a pasted URL or a bare host; "" when it is neither. */
+function normalizeHost(input: string): string {
+  let text = input
+    .replace(/[\u200e\u200f\u2066-\u2069]/g, "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\*\./, "");
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(text)) {
+    try {
+      text = new URL(text).hostname;
+    } catch {
+      return "";
+    }
+  }
+  text = text.split(/[/?#]/)[0].split(":")[0].replace(/\.$/, "");
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(text) ? text : "";
+}
+
+/**
+ * Chats for a rule trusted again. A rule that was switched off comes back
+ * with the scope just picked, never with its old, wider one.
+ */
+function trustedChats(rule: { on: boolean; chats: string[] }, chat: string): string[] {
+  if (!rule.on) return chat ? [chat] : [];
+  return widenChats(rule.chats, chat);
+}
+
+/** An empty chat list means "any chat", so a chat never narrows it. */
+function widenChats(chats: string[], chat: string): string[] {
+  if (!chat || chats.length === 0) return [];
+  return chats.includes(chat) ? chats : [...chats, chat];
+}
+
+function addSiteRule(sites: SiteRule[], host: string, chat = "", sub = false): SiteRule[] {
+  const bare = (value: string) => value.replace(/^www\./, "");
+  const found = sites.find((rule) => bare(rule.host) === bare(host));
+  if (!found) {
+    return [...sites, { id: newRuleId(), host, sub, chats: chat ? [chat] : [], on: true }];
+  }
+  return sites.map((rule) =>
+    rule === found
+      ? { ...rule, on: true, sub: (rule.on && rule.sub) || sub, chats: trustedChats(rule, chat) }
+      : rule,
+  );
+}
+
+function addActionRule(actions: ActionRule[], item: ApprovalItem, chat = ""): ActionRule[] {
+  const { action: title, policy, site } = item;
+  // Upload rules stay tied to their destination site: without it the
+  // rule would cover uploads to every site.
+  const found = actions.find(
+    (rule) =>
+      (rule.site || "") === site &&
+      (rule.title === title || (policy !== "" && rule.policy === policy)),
+  );
+  if (!found) {
+    return [
+      ...actions,
+      {
+        id: newRuleId(),
+        title,
+        ...(policy && { policy }),
+        ...(site && { site }),
+        sub: false,
+        chats: chat ? [chat] : [],
+        on: true,
+      },
+    ];
+  }
+  return actions.map((rule) =>
+    rule === found
+      ? {
+          ...rule,
+          on: true,
+          title: rule.on ? rule.title : title,
+          sub: rule.on && rule.sub,
+          ...(policy && { policy }),
+          chats: trustedChats(rule, chat),
+        }
+      : rule,
+  );
+}
+
+function addChatRule(chats: ChatRule[], name: string): ChatRule[] {
+  if (chats.some((rule) => rule.name === name)) {
+    return chats.map((rule) => (rule.name === name ? { ...rule, on: true } : rule));
+  }
+  return [...chats, { id: newRuleId(), name, on: true }];
+}
+
+function trustItem(
+  settings: AutoApproveSettings,
+  item: ApprovalItem,
+  scope: Exclude<TrustScope, "once">,
+): AutoApproveSettings {
+  switch (scope) {
+    case "site":
+    case "siteChat":
+      return {
+        ...settings,
+        sites: addSiteRule(settings.sites, item.host, scope === "siteChat" ? item.chat : ""),
+      };
+    case "action":
+    case "actionChat":
+      return {
+        ...settings,
+        actions: addActionRule(settings.actions, item, scope === "actionChat" ? item.chat : ""),
+      };
+    case "chat":
+      return { ...settings, chats: addChatRule(settings.chats, item.chat) };
+  }
+}
+
+function trustScopes(item: ApprovalItem): TrustScope[] {
+  // Purchases never become a rule: a person decides each one.
+  if (item.purchase) return ["once"];
+  // An upload with an unknown destination would become a rule for
+  // uploads to every site.
+  const openUpload = item.policy === "connector.browser.page.upload" && !item.host && !item.site;
+  const scopes: TrustScope[] = [];
+  if (item.host) scopes.push("site");
+  else if (item.action && !openUpload) scopes.push("action");
+  if (item.chat && item.host) scopes.push("siteChat");
+  else if (item.chat && item.action && !openUpload) scopes.push("actionChat");
+  scopes.push("once");
+  // Last and least prominent: it is the broadest rule, and the chat name
+  // comes from the card's text, which a message could imitate.
+  if (item.chat) scopes.push("chat");
+  return scopes;
+}
+
+function approvalLabel(item: { host: string; action: string; title: string; site: string }): string {
+  if (item.site) return t("aaUploadTo", { site: item.site });
+  return item.host || item.action || item.title || t("aaUnknownRequest");
+}
+
+function actionRuleLabel(rule: ActionRule): string {
+  if (rule.site) {
+    return t(rule.sub ? "aaUploadToSub" : "aaUploadTo", { site: rule.site });
+  }
+  return rule.title || rule.policy || t("aaUnknownRequest");
+}
+
+/**
+ * Replace a list's markup without dropping keyboard focus: the control
+ * with the same data-aa id gets it back. When that control is gone the
+ * list itself takes focus, never the next request's allow button.
+ */
+function replaceKeepingFocus(box: HTMLElement, html: string) {
+  const active = document.activeElement as HTMLElement | null;
+  const hadFocus = active !== null && box.contains(active);
+  const id = active?.dataset.aa;
+  box.innerHTML = html;
+  if (!hadFocus) return;
+  const same = Array.from(box.querySelectorAll<HTMLElement>("[data-aa]")).find(
+    (el) => el.dataset.aa === id,
+  );
+  (same ?? box).focus({ preventScroll: true });
+}
+
+function showAutoApproveModal(account: Account) {
+  const check = (id: string, label: string, note: string) => `
+    <label class="check-row" id="${id}-row" for="${id}">
+      <input id="${id}" type="checkbox">
+      <span>${t(label)}<small>${t(note)}</small></span>
+    </label>`;
+  const radio = (value: string, label: string, note: string) => `
+    <label class="check-row" for="aa-mode-${value}">
+      <input id="aa-mode-${value}" name="aa-mode" type="radio" value="${value}">
+      <span>${t(label)}<small>${t(note)}</small></span>
+    </label>`;
+  showModal({
+    title: t("aaTitle", { name: account.name }),
+    wide: true,
+    bodyHtml: `
+      <p id="aa-warning" class="modal-error">${t("aaWarning")}</p>
+      <div class="switch-row aa-first">
+        <label for="aa-enabled"><strong>${t("aaEnable")}</strong><small>${t("aaSavesNow")}</small></label>
+        <button id="aa-enabled" class="switch" type="button" role="switch" aria-checked="false" aria-describedby="aa-warning"><span class="thumb"></span></button>
+      </div>
+      <p id="aa-error" class="modal-error hidden" role="alert"></p>
+      <section id="aa-waiting" class="aa-section" aria-labelledby="aa-waiting-title">
+        <h4 id="aa-waiting-title">${t("aaWaiting")}</h4>
+        <p id="aa-waiting-note" class="note" role="status"></p>
+        <div id="aa-waiting-list" tabindex="-1"></div>
+      </section>
+      <fieldset class="aa-section">
+        <legend>${t("aaMode")}</legend>
+        ${radio("trusted", "aaModeTrusted", "aaModeTrustedNote")}
+        ${radio("all", "aaModeAll", "aaModeAllNote")}
+        ${check("aa-actions", "aaIncludeActions", "aaIncludeActionsNote")}
+      </fieldset>
+      <section class="aa-section" aria-labelledby="aa-rules-title">
+        <h4 id="aa-rules-title">${t("aaRules")}</h4>
+        <div id="aa-rules" tabindex="-1"></div>
+        <label class="field-label" for="aa-site">${t("aaAddSite")}</label>
+        <div class="aa-add">
+          <input id="aa-site" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+            spellcheck="false" maxlength="2000" placeholder="example.com" aria-describedby="aa-site-error">
+          <button id="aa-site-add" class="btn btn-secondary" type="button">${t("aaAdd")}</button>
+        </div>
+        <p id="aa-site-error" class="note note-warn" role="alert"></p>
+        <label class="check-row" for="aa-site-sub">
+          <input id="aa-site-sub" type="checkbox"><span>${t("aaIncludeSub")}</span>
+        </label>
+      </section>
+      <section class="aa-section" aria-labelledby="aa-options-title">
+        <h4 id="aa-options-title">${t("aaOptions")}</h4>
+        ${check("aa-always", "aaPreferAlways", "aaPreferAlwaysNote")}
+        ${check("aa-background", "aaOpenBackground", "aaOpenBackgroundNote")}
+        <p class="note">${t("aaExtensionNote")}</p>
+      </section>
+      <details>
+        <summary>${t("aaActivity")}</summary>
+        <div id="aa-activity"></div>
+      </details>`,
+    okLabel: t("closeLabel"),
+    cancelLabel: null,
+  });
+  // showModal focuses the first field, which would scroll a short
+  // window past the warning.
+  $("modal-ok").focus();
+  $("modal-body").scrollTop = 0;
+
+  const generation = modalGeneration;
+  const isOpen = () => modalOpen && generation === modalGeneration;
+  const current = () => snapshot?.accounts.find((a) => a.id === account.id);
+  const settings = (): AutoApproveSettings => ({
+    ...AUTO_APPROVE_DEFAULTS,
+    ...current()?.autoApprove,
+  });
+
+  let status: ApprovalStatus | null = null;
+  let checked = false;
+  let missed = 0;
+  let pendingSaves = 0;
+  let saveQueue: Promise<unknown> = Promise.resolve();
+  // Answered here, but the page still lists it until Muse reacts.
+  // Shown again after a while in case the click did not work.
+  const answered = new Map<string, number>();
+  const ANSWERED_MS = 8000;
+  let waitingOrder: string[] = [];
+  let waitingShown: ApprovalItem[] = [];
+  let listMovedAt = -Infinity;
+  let waitingSig = "";
+  let rulesSig = "";
+  let activitySig = "";
+
+  const showError = (error: unknown) => {
+    if (!isOpen()) return fail(error);
+    const el = $("aa-error");
+    el.textContent = typeof error === "string" ? error : t("somethingWrong");
+    el.classList.remove("hidden");
+    el.scrollIntoView({ block: "nearest" });
+  };
+
+  const syncControls = () => {
+    const now = settings();
+    $("aa-enabled").setAttribute("aria-checked", String(now.enabled));
+    $<HTMLInputElement>("aa-mode-trusted").checked = now.mode !== "all";
+    $<HTMLInputElement>("aa-mode-all").checked = now.mode === "all";
+    $<HTMLInputElement>("aa-actions").checked = now.includeActions;
+    $("aa-actions-row").classList.toggle("hidden", now.mode !== "all");
+    $<HTMLInputElement>("aa-always").checked = now.preferAlways;
+    $<HTMLInputElement>("aa-background").checked = now.openBackground;
+  };
+
+  const renderWaiting = () => {
+    const now = settings();
+    $("aa-waiting").classList.toggle("hidden", !now.enabled);
+    const pending = status?.pending ?? [];
+    for (const [key, at] of answered) {
+      if (!pending.some((item) => item.key === key) || Date.now() - at > ANSWERED_MS) {
+        answered.delete(key);
+      }
+    }
+    // First seen stays first: a new request must not push another
+    // one's buttons under the pointer.
+    waitingOrder = [
+      ...waitingOrder.filter((key) => pending.some((item) => item.key === key)),
+      ...new Set(pending.map((item) => item.key).filter((key) => !waitingOrder.includes(key))),
+    ];
+    const items = waitingOrder
+      .filter((key) => !answered.has(key))
+      .map((key) => pending.find((item) => item.key === key) as ApprovalItem);
+
+    let note = "";
+    if (!checked) note = t("aaChecking");
+    else if (!status) note = t(current()?.sleeping ? "aaAsleep" : "aaNoPage");
+    else if (!status.ready) note = t("aaStarting");
+    else if (items.length === 0) note = t("aaNothingWaiting");
+    // Compared first, or screen readers repeat it on every poll.
+    if ($("aa-waiting-note").textContent !== note) $("aa-waiting-note").textContent = note;
+
+    const sig = JSON.stringify([now.mode, now.includeActions, items]);
+    if (sig === waitingSig) return;
+    waitingSig = sig;
+    // Two payments can share a key, so a changed title moves the list too.
+    if (
+      waitingShown.some(
+        (old, index) => items[index]?.key !== old.key || items[index]?.title !== old.title,
+      )
+    ) {
+      listMovedAt = performance.now();
+    }
+    waitingShown = items;
+    const scopeLabel: Record<TrustScope, string> = {
+      site: "aaScopeSite",
+      siteChat: "aaScopeSiteChat",
+      action: "aaScopeAction",
+      actionChat: "aaScopeActionChat",
+      chat: "aaScopeChat",
+      once: "aaScopeOnce",
+    };
+    replaceKeepingFocus(
+      $("aa-waiting-list"),
+      items
+        .map((item, index) => {
+          const label = approvalLabel(item);
+          const reason = item.purchase
+            ? t("aaPurchaseNote")
+            : now.mode === "all" && !item.host && !now.includeActions
+              ? t("aaActionNote")
+              : "";
+          return `<div class="tidy-item" role="group" aria-label="${escapeHtml(label)}">
+            <strong>${escapeHtml(label)}</strong>
+            ${item.site && item.action ? `<span class="aa-meta">${escapeHtml(item.action)}</span>` : ""}
+            <span class="aa-meta">${item.chat ? t("aaFromChat", { chat: escapeHtml(item.chat) }) : t("aaUnknownChat")}</span>
+            ${reason ? `<p class="note">${reason}</p>` : ""}
+            ${!item.purchase && !item.host && item.action && item.policy ? `<p class="note">${t("aaActionScopeNote")}</p>` : ""}
+            <div class="row-gap">${trustScopes(item)
+              .map(
+                (scope) =>
+                  `<button class="btn ${scope === "chat" ? "btn-ghost" : "btn-secondary"}" type="button" data-item="${index}" data-scope="${scope}" data-aa="${escapeHtml(`${item.key} ${scope}`)}">${t(scopeLabel[scope])}</button>`,
+              )
+              .join("")}</div>
+            ${!item.purchase && item.chat ? `<p class="note">${t("aaChatWarning")}</p>` : ""}
+          </div>`;
+        })
+        .join(""),
+    );
+  };
+
+  const renderRules = () => {
+    const now = settings();
+    const sig = JSON.stringify([now.sites, now.actions, now.chats]);
+    if (sig === rulesSig) return;
+    rulesSig = sig;
+    const chatsLabel = (chats: string[]) =>
+      chats.length === 0 ? t("aaAnyChat") : t("aaOnlyChats", { chats: chats.join(", ") });
+    const rows = [
+      ...now.sites.map((rule) => ({
+        list: "sites" as const,
+        rule,
+        label: rule.sub ? t("aaWithSub", { site: rule.host }) : rule.host,
+        detail: chatsLabel(rule.chats),
+      })),
+      ...now.actions.map((rule) => ({
+        list: "actions" as const,
+        rule,
+        label: actionRuleLabel(rule),
+        detail: chatsLabel(rule.chats),
+      })),
+      ...now.chats.map((rule) => ({
+        list: "chats" as const,
+        rule,
+        label: rule.name,
+        detail: t("aaWholeChat"),
+      })),
+    ];
+    const box = $("aa-rules");
+    replaceKeepingFocus(
+      box,
+      rows.length === 0
+        ? `<p class="note">${t("aaNoRules")}</p>`
+        : rows
+            .map(({ list, rule, label, detail }, index) => {
+              const id = escapeHtml(`${list} ${rule.id}`);
+              return `<div class="aa-rule">
+                <label class="check-row">
+                  <input type="checkbox" data-toggle="${index}" data-aa="toggle ${id}" ${rule.on ? "checked" : ""}>
+                  <span>${escapeHtml(label)}<small>${escapeHtml(detail)}</small></span>
+                </label>
+                <button class="mini-btn danger" type="button" data-remove="${index}" data-aa="remove ${id}"
+                  aria-label="${escapeHtml(t("aaRemoveRule", { name: label }))}">${t("aaRemove")}</button>
+              </div>`;
+            })
+            .join(""),
+    );
+    box.querySelectorAll<HTMLInputElement>("[data-toggle]").forEach((input) => {
+      const { list, rule } = rows[Number(input.dataset.toggle)];
+      input.onchange = () => {
+        const on = input.checked;
+        void save((s) => ({
+          ...s,
+          [list]: s[list].map((r) => (r.id === rule.id ? { ...r, on } : r)),
+        }));
+      };
+    });
+    box.querySelectorAll<HTMLButtonElement>("[data-remove]").forEach((button) => {
+      const { list, rule } = rows[Number(button.dataset.remove)];
+      button.onclick = () =>
+        void save((s) => ({
+          ...s,
+          [list]: (s[list] as { id: string }[]).filter((r) => r.id !== rule.id),
+        }));
+    });
+  };
+
+  const renderActivity = () => {
+    const sig = JSON.stringify([checked, status?.approvals, status?.log]);
+    if (sig === activitySig) return;
+    activitySig = sig;
+    const result = (entry: ApprovalLogItem) => {
+      if (entry.result === "pending") return t("aaResultWaiting");
+      if (entry.result === "handled") return t("aaResultHandled");
+      return t(entry.kind === "always" ? "aaResultAlways" : "aaResultAllowed");
+    };
+    const when = (ts: number) =>
+      new Date(ts).toLocaleString(undefined, {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    const log = status?.log ?? [];
+    $("aa-activity").innerHTML =
+      log.length === 0
+        ? `<p class="note">${t(status ? "aaNoActivity" : "aaActivityUnavailable")}</p>`
+        : `<p class="note">${t("aaApprovedTotal", { n: Number(status?.approvals) || 0 })}</p>
+          ${log
+            .map(
+              (entry) => `<div class="aa-log">
+                <span>${escapeHtml(approvalLabel(entry))}${entry.chat ? `<small>${escapeHtml(entry.chat)}</small>` : ""}</span>
+                <span class="aa-log-result">${result(entry)}<small>${escapeHtml(when(entry.ts))}</small></span>
+              </div>`,
+            )
+            .join("")}`;
+  };
+
+  const renderAll = () => {
+    if (!isOpen()) return;
+    // A poll that lands mid-save would flip the control back.
+    if (pendingSaves === 0) {
+      syncControls();
+      renderRules();
+    }
+    renderWaiting();
+    renderActivity();
+  };
+
+  // One at a time, each built on the result of the last, so two quick
+  // clicks cannot overwrite each other.
+  const save = (change: (s: AutoApproveSettings) => AutoApproveSettings): Promise<boolean> => {
+    pendingSaves += 1;
+    const run = saveQueue.then(async () => {
+      let saved = false;
+      try {
+        render(
+          await invoke<Snapshot>("set_auto_approve", {
+            accountId: account.id,
+            settings: change(settings()),
+          }),
+        );
+        saved = true;
+        if (isOpen()) $("aa-error").classList.add("hidden");
+      } catch (error) {
+        // The failed control still shows the new value: force a redraw.
+        rulesSig = "";
+        showError(error);
+      }
+      pendingSaves -= 1;
+      renderAll();
+      return saved;
+    });
+    saveQueue = run;
+    return run;
+  };
+
+  $("aa-enabled").onclick = () => {
+    const button = $("aa-enabled");
+    const enabled = button.getAttribute("aria-checked") !== "true";
+    button.setAttribute("aria-checked", String(enabled));
+    void save((s) => ({ ...s, enabled }));
+  };
+  for (const mode of ["trusted", "all"] as const) {
+    $(`aa-mode-${mode}`).onchange = () => void save((s) => ({ ...s, mode }));
+  }
+  const checkboxes = {
+    "aa-actions": "includeActions",
+    "aa-always": "preferAlways",
+    "aa-background": "openBackground",
+  } as const;
+  for (const [id, key] of Object.entries(checkboxes)) {
+    const input = $<HTMLInputElement>(id);
+    input.onchange = () => {
+      const value = input.checked;
+      void save((s) => ({ ...s, [key]: value }));
+    };
+  }
+
+  $("aa-waiting-list").onclick = async (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-scope]");
+    if (!button) return;
+    // The list just moved, so this click was aimed at another request.
+    if (performance.now() - listMovedAt < 300) return;
+    const item = waitingShown[Number(button.dataset.item)];
+    const scope = button.dataset.scope as TrustScope;
+    answered.set(item.key, Date.now());
+    renderWaiting();
+    let ok = true;
+    if (scope === "once") {
+      try {
+        await invoke("auto_approve_once", { accountId: account.id, key: item.key });
+      } catch (error) {
+        ok = false;
+        showError(error);
+      }
+    } else {
+      ok = await save((s) => trustItem(s, item, scope));
+    }
+    if (!ok) answered.delete(item.key);
+    if (isOpen()) renderWaiting();
+  };
+
+  const siteInput = $<HTMLInputElement>("aa-site");
+  const addSite = async () => {
+    const typed = siteInput.value;
+    const host = normalizeHost(typed);
+    $("aa-site-error").textContent = host ? "" : t("aaBadSite");
+    if (!host) {
+      siteInput.focus();
+      return;
+    }
+    const sub = $<HTMLInputElement>("aa-site-sub").checked;
+    const ok = await save((s) => ({ ...s, sites: addSiteRule(s.sites, host, "", sub) }));
+    // Keep anything typed while the save was running.
+    if (ok && isOpen() && siteInput.value === typed) {
+      siteInput.value = "";
+      $<HTMLInputElement>("aa-site-sub").checked = false;
+    }
+  };
+  $("aa-site-add").onclick = () => void addSite();
+  siteInput.onkeydown = (event) => {
+    if (event.key === "Enter" && !event.isComposing) void addSite();
+  };
+
+  // The next check is scheduled only after the last one answered, so
+  // they never overlap, and the chain ends once the dialog is closed.
+  const poll = async () => {
+    if (!isOpen()) return;
+    if (!snapshot?.locked) {
+      let next: ApprovalStatus | null = null;
+      try {
+        next = await invoke<ApprovalStatus | null>("auto_approve_status", {
+          accountId: account.id,
+        });
+      } catch {
+        // Same as no answer: the page is asleep, loading or elsewhere.
+      }
+      // One slow answer must not blank the list being read.
+      missed = next ? 0 : missed + 1;
+      if (next || missed > 1 || !checked) status = next;
+      checked = true;
+      renderAll();
+    }
+    if (isOpen()) window.setTimeout(() => void poll(), 2000);
+  };
+  renderAll();
+  void poll();
+}
+
 /**
  * Honest tidy-up: duplicates are detected from shared e-mail/name;
  * "may need sign-in" is only a guess from the last URL seen. The
@@ -1902,11 +2564,13 @@ async function setPinned(account: Account, next: boolean) {
 }
 
 /** Accounts that are awake but doing nothing: not the active
- *  account and no agent working / waiting / possibly stuck.
+ *  account and no agent working / waiting / possibly stuck. An
+ *  auto-approving account is on duty: asleep it approves nothing.
  *  "Sleep idle" targets exactly these. */
 function idleTargets(snap: Snapshot): Account[] {
   return snap.accounts.filter((account) => {
     if (account.sleeping || account.id === snap.activeAccountId) return false;
+    if (account.autoApprove?.enabled) return false;
     const kind = agentStatusFor(snap, account)?.kind;
     return kind !== "working" && kind !== "waiting-approval" && kind !== "stuck";
   });
@@ -2435,7 +3099,7 @@ function renderAccountSheet() {
   const sig = JSON.stringify([
     uiLanguage(), account.id, account.name, account.sleeping,
     account.sessionStatus, account.lastActiveAt, account.email,
-    pinned, info?.kind ?? "",
+    pinned, info?.kind ?? "", account.autoApprove?.enabled ?? false,
   ]);
   if (sig === lastSheetSig) return;
   lastSheetSig = sig;
@@ -2475,6 +3139,7 @@ function renderAccountSheet() {
       ${actionRow("sleep", account.sleeping ? t("wakeAccount") : t("sleepAccount"))}
     </div>
     <div class="sheet-group">
+      ${actionRow("auto-approve", `${t("autoApprove")} · ${account.autoApprove?.enabled ? t("aaOn") : t("off")}`)}
       ${actionRow("email", t("accountEmail"))}
       ${actionRow("cookie", t("cookieButton"))}
       ${actionRow("rename", t("rename"))}
@@ -2499,6 +3164,11 @@ function renderAccountSheet() {
     const target = fresh();
     closeAccountSheet();
     showEmailModal(target);
+  });
+  on("auto-approve", () => {
+    const target = fresh();
+    closeAccountSheet();
+    showAutoApproveModal(target);
   });
   on("cookie", () => {
     const target = fresh();

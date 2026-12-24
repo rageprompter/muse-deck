@@ -3,6 +3,39 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
+## Unreleased
+
+- **Auto approve (desktop, optional).** Per account and off by
+  default: open the account's menu → **Auto approve** and choose
+  what may be allowed without you — a website or action, one chat,
+  or everything. Anything else waits in a list, with **just this
+  once** for single decisions, and recent activity is shown.
+  Purchases and checkouts are never automatic, whatever the mode;
+  posts, messages, uploads and other actions need their own switch under
+  "allow everything". A restored backup keeps the rules but leaves
+  auto approve off.
+  - Uses the unmodified matching scripts of
+    [Auto Approve for Muse](https://github.com/homieyangg/muse-auto-approve)
+    1.6.0 by homieyangg (MIT), with Muse Deck's own settings
+    screen, so it does not depend on browser-extension support.
+  - By default it presses muse's **Always allow** when a card offers
+    it. Muse remembers that choice itself, so turning auto approve
+    off later does not undo it; clear the option to use **Allow
+    once** instead.
+  - Not proven on live muse.ai yet: the tests use simulated pages.
+    A change to muse.ai's cards can stop it from recognising them.
+  - Works only while the account is awake, also behind the app
+    lock. "Sleep idle accounts" skips accounts that have it on;
+    "Clean up" still puts every background account to sleep. Not
+    available on Android.
+  - If you put the extension itself in the `extensions` folder,
+    remove it before turning this on; both would click the same
+    cards and keep separate rules.
+- **Agent radar:** a request that auto approve answers right away no
+  longer raises the decision bell, so a real one shows up a couple of
+  seconds later than before. A task that keeps streaming is no longer
+  labelled "stuck" after ten minutes.
+
 ## v0.4.1
 
 - **Room & broadcast**: a full page of its own with numbered setup

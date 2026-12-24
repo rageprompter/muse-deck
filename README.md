@@ -77,8 +77,20 @@ from this repository's releases page, and check the file against
 - **Agent radar + decision inbox** — a coloured dot per account
   shows its state (working, done, waiting for your approval, or
   *possibly stuck* — a suspicion, not a verdict). The 🔔 inbox
-  collects accounts that need you and jumps to them; approvals
-  are only ever clicked by you, on the account page itself.
+  collects accounts that need you and jumps to them; the inbox
+  never approves anything itself.
+- **Auto approve (optional, desktop only)** — off by default and
+  set per account: clicks "Allow" on approval cards for the
+  websites, actions and chats you trust; everything else waits for
+  you in a list. Purchases are never automatic. It skips the human
+  check for what you trust, so keep the list short. By default it
+  picks muse's own "Always allow" when offered, which muse keeps
+  even after you turn this off. The account must be awake. Tested
+  against simulated pages only, not yet proven on live muse.ai.
+  Not on Android. Built on
+  [Auto Approve for Muse](https://github.com/homieyangg/muse-auto-approve)
+  by homieyangg (MIT). Do not also load that browser extension
+  from the `extensions` folder: both would click the same cards.
 - **One-click built-in VPN** (WireGuard) — one switch for the
   whole app, every account shares the same exit IP. Configs are
   stored encrypted and never leave your device except to your

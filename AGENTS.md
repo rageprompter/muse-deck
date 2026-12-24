@@ -57,6 +57,15 @@ updating must never be forced through onboarding.
   stored + revocable), only `muse.ai` hosts may prompt. Granting the
   mic must never unblock `RTCPeerConnection` or weaken geolocation
   Block — voice input is not a WebRTC leak path.
+- Auto approve (`src-tauri/src/autoapprove.rs`): off by default, per
+  account, and a backup import never turns it on. Purchases are never
+  automatic; only an explicit "just this once" may approve one. Account
+  pages still get zero IPC: settings are pushed with `eval`, status is
+  pulled by Rust and treated as untrusted. Never edit
+  `autoapprove/vendor/` (upstream MIT code, hashes pinned in
+  `tests/auto-approve.test.mjs`); `autoapprove/shim.js` is the only
+  adaptation point. Do not claim it works on live muse.ai until the
+  owner has confirmed it.
 - Account-view bounds are clamped in Rust (`clamp_bounds`) inside the
   window and below the toolbar. Never apply a frontend-reported rect
   unclamped: that is how the account view covered the toolbar (dead
@@ -115,6 +124,7 @@ updating must never be forced through onboarding.
 
 ```bash
 npm run typecheck && npm run build
+node tests/auto-approve.test.mjs
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml

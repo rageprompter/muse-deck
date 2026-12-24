@@ -66,6 +66,10 @@ pub struct Account {
     /// Absent in older state files: unpinned.
     #[serde(default)]
     pub pinned: bool,
+    /// Auto-approve rules for this account's Muse page. Absent in
+    /// older state files: off, so an update never starts clicking.
+    #[serde(default)]
+    pub auto_approve: crate::autoapprove::Settings,
 }
 
 /// Metadata for an optional alternative-route profile (VLESS/VMess
@@ -1197,6 +1201,7 @@ mod tests {
             last_active_at: None,
             sleeping: false,
             pinned: false,
+            auto_approve: Default::default(),
         });
         state.route = RoutePref::Vpn;
         let text = serde_json::to_string(&state).unwrap();
@@ -1216,7 +1221,69 @@ mod tests {
             last_active_at: None,
             sleeping: false,
             pinned: false,
+            auto_approve: Default::default(),
         }
+    }
+
+    #[test]
+    fn auto_approve_is_off_in_older_state_and_survives_restarts() {
+        use crate::autoapprove::{ActionRule, ChatRule, Settings, SiteRule};
+        // State written before auto-approve existed.
+        let old: State = serde_json::from_str(
+            r#"{"accounts":[{"id":"a1","name":"Work","profileId":"11111111-1111-4111-8111-111111111111","lastUrl":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.accounts[0].auto_approve, Settings::default());
+        assert!(!old.accounts[0].auto_approve.enabled);
+
+        let settings = Settings {
+            enabled: true,
+            mode: "all".into(),
+            prefer_always: false,
+            open_background: false,
+            include_actions: true,
+            sites: vec![SiteRule {
+                id: "s1".into(),
+                host: "example.com".into(),
+                sub: true,
+                chats: vec!["Trip".into()],
+                on: false,
+            }],
+            actions: vec![ActionRule {
+                id: "r1".into(),
+                title: "Send e-mail".into(),
+                policy: None,
+                site: Some("example.com".into()),
+                sub: false,
+                chats: Vec::new(),
+                on: true,
+            }],
+            chats: vec![ChatRule {
+                id: "c1".into(),
+                name: "Trip".into(),
+                on: true,
+            }],
+        };
+        let dir = temp_dir();
+        let keychain = FakeKeyStore::working();
+        {
+            let mut store = Store::load_with_key_store(dir.clone(), &keychain);
+            store.state.accounts = vec![account("a1"), account("a2")];
+            store.state.accounts[0].auto_approve = settings.clone();
+            store.save_state().unwrap();
+        }
+        // Restart twice, saving in between, as a real session would.
+        for _ in 0..2 {
+            let store = Store::load_with_key_store(dir.clone(), &keychain);
+            assert_eq!(store.state.accounts[0].auto_approve, settings);
+            // Per account: the neighbour stays off.
+            assert!(!store.state.accounts[1].auto_approve.enabled);
+            store.save_state().unwrap();
+        }
+        // The shell reads the same camelCase shape.
+        let json = serde_json::to_value(account("a1")).unwrap();
+        assert_eq!(json["autoApprove"]["preferAlways"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

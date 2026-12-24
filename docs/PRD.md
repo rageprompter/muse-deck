@@ -41,6 +41,9 @@ A lightweight desktop app that:
 - Auth popups in the account's own profile; external links to the system
   browser; downloads to the Downloads folder; permissions denied by
   default.
+- Added after v0.4.2: optional per-account auto approve for approval
+  cards the user trusts. Off by default, purchases never automatic,
+  desktop only.
 - Dark/light/auto themes; plain-language English UI.
 - Installers via GitHub Releases (Windows NSIS/MSI, macOS DMG, Linux
   AppImage/DEB) with SHA256SUMS.

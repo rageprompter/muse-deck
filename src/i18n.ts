@@ -663,6 +663,114 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Muse does not offer a stable way for other apps to read account quota/credits, so Muse Deck shows session status and last active instead of inventing numbers.",
     id: "Muse tidak menyediakan jalur stabil bagi aplikasi lain untuk membaca kuota/kredit akun, jadi Muse Deck menampilkan status sesi dan terakhir aktif daripada mengarang angka.",
   },
+  autoApprove: { en: "Auto approve", id: "Setujui otomatis" },
+  aaOn: { en: "On", id: "Nyala" },
+  aaTitle: { en: "Auto approve for “{name}”", id: "Setujui otomatis untuk “{name}”" },
+  aaWarning: {
+    en: "When this is on, Muse Deck clicks Allow for you and you don't see the request first. Only trust sites and chats you know. Purchases are never approved automatically.",
+    id: "Kalau ini nyala, Muse Deck menekan Izinkan untukmu tanpa kamu lihat dulu permintaannya. Percayai hanya situs dan chat yang kamu kenal. Pembelian tidak pernah disetujui otomatis.",
+  },
+  aaEnable: { en: "Approve requests for me", id: "Setujui permintaan untukku" },
+  aaSavesNow: {
+    en: "Only for this account, while it is awake. In the background it can take about a minute to react. Changes here save right away.",
+    id: "Hanya untuk akun ini, selama akunnya bangun. Di latar belakang, reaksinya bisa telat sekitar satu menit. Perubahan di sini langsung tersimpan.",
+  },
+  aaWaiting: { en: "Waiting for you", id: "Menunggu kamu" },
+  aaChecking: { en: "Checking the account…", id: "Memeriksa akun…" },
+  aaAsleep: {
+    en: "This account is asleep. Open it to see its requests.",
+    id: "Akun ini sedang tidur. Buka akunnya untuk melihat permintaannya.",
+  },
+  aaNoPage: {
+    en: "Can't read the Muse page yet. Open the account, let it finish loading, then come back here.",
+    id: "Halaman Muse belum bisa dibaca. Buka akunnya, tunggu sampai selesai dimuat, lalu kembali ke sini.",
+  },
+  aaStarting: {
+    en: "Starting on the Muse page… If this stays, reload the account.",
+    id: "Sedang mulai di halaman Muse… Kalau tetap begini, muat ulang akunnya.",
+  },
+  aaNothingWaiting: { en: "Nothing is waiting.", id: "Tidak ada yang menunggu." },
+  aaFromChat: { en: "From “{chat}”", id: "Dari “{chat}”" },
+  aaUnknownChat: { en: "Unknown chat", id: "Chat tidak diketahui" },
+  aaUnknownRequest: { en: "Unknown request", id: "Permintaan tidak dikenal" },
+  aaUploadTo: { en: "Upload to {site}", id: "Unggah ke {site}" },
+  aaUploadToSub: { en: "Upload to {site} and subdomains", id: "Unggah ke {site} dan subdomainnya" },
+  aaScopeSite: { en: "This site, from any chat", id: "Situs ini, dari chat mana pun" },
+  aaScopeSiteChat: { en: "This site, only from this chat", id: "Situs ini, hanya dari chat ini" },
+  aaScopeAction: { en: "This action, from any chat", id: "Tindakan ini, dari chat mana pun" },
+  aaScopeActionChat: { en: "This action, only from this chat", id: "Tindakan ini, hanya dari chat ini" },
+  aaScopeChat: { en: "Everything from this chat", id: "Semua dari chat ini" },
+  aaScopeOnce: { en: "Just this once", id: "Sekali ini saja" },
+  aaActionScopeNote: {
+    en: "“This action” covers every later request of the same type, whatever its title.",
+    id: "“Tindakan ini” mencakup semua permintaan berikutnya dengan jenis yang sama, apa pun judulnya.",
+  },
+  aaChatWarning: {
+    en: "This is the broadest rule: any site or action except purchases. Use it only for chats that don't handle messages from strangers.",
+    id: "Ini aturan paling luas: situs dan tindakan apa pun kecuali pembelian. Pakai hanya untuk chat yang tidak menangani pesan dari orang asing.",
+  },
+  aaPurchaseNote: {
+    en: "This is a purchase, so you decide each time.",
+    id: "Ini pembelian, jadi kamu yang memutuskan setiap kali.",
+  },
+  aaActionNote: {
+    en: "“Allow everything” leaves out actions like this unless you include them below.",
+    id: "“Izinkan semuanya” tidak mencakup tindakan seperti ini kecuali kamu sertakan di bawah.",
+  },
+  aaMode: { en: "What to allow", id: "Yang diizinkan" },
+  aaModeTrusted: { en: "Only what I trust", id: "Hanya yang kupercaya" },
+  aaModeTrustedNote: { en: "New sites, actions and chats wait for you.", id: "Situs, tindakan, dan chat baru menunggu kamu." },
+  aaModeAll: { en: "Allow everything", id: "Izinkan semuanya" },
+  aaModeAllNote: {
+    en: "Any website Muse asks for, including ones you have never seen.",
+    id: "Situs apa pun yang diminta Muse, termasuk yang belum pernah kamu lihat.",
+  },
+  aaIncludeActions: { en: "Include actions", id: "Sertakan tindakan" },
+  aaIncludeActionsNote: {
+    en: "Posts, messages and file uploads go out without asking, and you can't take them back.",
+    id: "Postingan, pesan, dan upload file terkirim tanpa bertanya dulu, dan tidak bisa ditarik lagi.",
+  },
+  aaRules: { en: "Trusted", id: "Dipercaya" },
+  aaNoRules: {
+    en: "Nothing yet. Add a website here, or choose from a waiting request.",
+    id: "Belum ada. Tambah situs di sini, atau pilih dari permintaan yang menunggu.",
+  },
+  aaAnyChat: { en: "From any chat", id: "Dari chat mana pun" },
+  aaOnlyChats: { en: "Only from: {chats}", id: "Hanya dari: {chats}" },
+  aaWholeChat: { en: "Everything from this chat", id: "Semua dari chat ini" },
+  aaWithSub: { en: "{site} and subdomains", id: "{site} dan subdomainnya" },
+  aaRemove: { en: "Remove", id: "Hapus" },
+  aaRemoveRule: { en: "Remove {name}", id: "Hapus {name}" },
+  aaAddSite: { en: "Add a website", id: "Tambah situs" },
+  aaAdd: { en: "Add", id: "Tambah" },
+  aaIncludeSub: { en: "Include subdomains, such as mail.example.com", id: "Sertakan subdomain, misalnya mail.example.com" },
+  aaBadSite: {
+    en: "That isn't a website address. Try something like example.com.",
+    id: "Itu bukan alamat situs. Coba tulis seperti example.com.",
+  },
+  aaOptions: { en: "Options", id: "Opsi" },
+  aaPreferAlways: { en: "Pick “Always allow” when Muse offers it", id: "Pilih “Selalu izinkan” kalau Muse menawarkannya" },
+  aaPreferAlwaysNote: {
+    en: "Muse then remembers your choice and stops asking. Turning auto approve off does not undo that.",
+    id: "Muse lalu mengingat pilihanmu dan berhenti bertanya. Mematikan setujui otomatis tidak membatalkannya.",
+  },
+  aaOpenBackground: { en: "Open requests from other chats", id: "Buka permintaan dari chat lain" },
+  aaOpenBackgroundNote: {
+    en: "Muse only shows a banner for those, so Muse Deck opens it first. When this is off, approve them on the Muse page.",
+    id: "Muse hanya menampilkan banner untuk itu, jadi Muse Deck membukanya dulu. Kalau dimatikan, setujui sendiri di halaman Muse.",
+  },
+  aaExtensionNote: {
+    en: "If you also use the Muse Auto Approve browser extension in Muse Deck, remove it. Two copies would click the same requests.",
+    id: "Kalau kamu juga memakai ekstensi browser Muse Auto Approve di Muse Deck, hapus dulu. Dua salinan akan menekan permintaan yang sama.",
+  },
+  aaActivity: { en: "Recent activity", id: "Aktivitas terbaru" },
+  aaNoActivity: { en: "Nothing approved yet.", id: "Belum ada yang disetujui." },
+  aaActivityUnavailable: { en: "Open the account to see its activity.", id: "Buka akunnya untuk melihat aktivitasnya." },
+  aaApprovedTotal: { en: "Approved so far: {n}", id: "Total disetujui: {n}" },
+  aaResultAllowed: { en: "Allowed", id: "Diizinkan" },
+  aaResultAlways: { en: "Always allowed", id: "Selalu diizinkan" },
+  aaResultWaiting: { en: "Waiting", id: "Menunggu" },
+  aaResultHandled: { en: "Answered in Muse", id: "Dijawab di Muse" },
   cookieButton: { en: "Cookie", id: "Cookie" },
   cookieTitle: { en: "Session cookie for “{name}”", id: "Cookie sesi untuk “{name}”" },
   cookieWarning: {
@@ -950,7 +1058,8 @@ export function t(key: string, vars?: Record<string, string | number>): string {
   let text = entry ? entry[current] : key;
   if (vars) {
     for (const [name, value] of Object.entries(vars)) {
-      text = text.replaceAll(`{${name}}`, String(value));
+      // A function, so "$&" in a page title is not treated as a pattern.
+      text = text.replaceAll(`{${name}}`, () => String(value));
     }
   }
   return text;

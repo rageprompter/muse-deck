@@ -1,4 +1,5 @@
 mod altroute;
+mod autoapprove;
 mod autofill;
 mod backup;
 mod cookie;
@@ -73,14 +74,80 @@ const WINDOWS_BROWSER_ARGS_BASE: &str =
 /// Put `<exe dir>/extensions/<name>/manifest.json` next to `muse-deck.exe`.
 /// The environment flag stays on for every webview either way (WebView2
 /// requires identical environment options in the shared user data folder);
-/// nothing loads while the folder is missing.
-#[cfg(target_os = "windows")]
+/// nothing loads while the folder is missing. The other webview engines
+/// cannot load extensions, so there the folder means nothing.
 fn extensions_dir() -> Option<std::path::PathBuf> {
-    let dir = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("extensions");
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let dir = std::env::current_exe().ok()?.parent()?.join("extensions");
     dir.is_dir().then_some(dir)
+}
+
+/// Whether an extension manifest is a copy of Auto Approve. Its `name`
+/// is a localisation placeholder, so the scripts identify it.
+fn is_auto_approve_manifest(manifest: &serde_json::Value) -> bool {
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    };
+    manifest["content_scripts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|entry| {
+            let scripts = strings(&entry["js"]);
+            let has = |name: &str| scripts.iter().any(|s| s.rsplit('/').next() == Some(name));
+            has("guard.js")
+                && has("content.js")
+                && strings(&entry["matches"])
+                    .iter()
+                    .any(|m| m.contains("muse.ai"))
+        })
+}
+
+/// The folder under `extensions` that holds a copy of Auto Approve.
+/// Unreadable or broken manifests are skipped: the engine cannot load
+/// those either.
+fn find_auto_approve_copy(extensions: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(extensions)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|folder| {
+            std::fs::read_to_string(folder.join("manifest.json"))
+                .ok()
+                // Windows editors like to add a byte order mark.
+                .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+                .is_some_and(|manifest| is_auto_approve_manifest(&manifest))
+        })
+}
+
+/// The browser-extension copy of Auto Approve, if one is loaded. Two
+/// copies would click the same cards with separate settings, so ours
+/// stays off next to it. Remembered until exit: deleting the folder
+/// does not stop the copy already running in open pages.
+fn auto_approve_copy() -> Option<&'static std::path::Path> {
+    static SEEN: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if SEEN.get().is_none() {
+        if let Some(folder) = extensions_dir().and_then(|dir| find_auto_approve_copy(&dir)) {
+            let _ = SEEN.set(folder);
+        }
+    }
+    SEEN.get().map(std::path::PathBuf::as_path)
+}
+
+fn auto_approve_copy_message(lang: &str, folder: &std::path::Path) -> String {
+    let folder = folder.display();
+    if lang == "id" {
+        format!("Setujui otomatis tidak bisa menyala karena ekstensi Auto Approve juga terpasang. Hapus folder ini: {folder}. Setelah itu, mulai ulang Muse Deck.")
+    } else {
+        format!("Auto approve cannot run because the Auto Approve browser extension is loaded too. Delete this folder: {folder}. Then restart Muse Deck.")
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -320,6 +387,9 @@ fn sanitize_loaded_state(state: &mut store::State) {
         }
     }
     state.isolation = state.isolation.clone().sanitized();
+    for account in &mut state.accounts {
+        account.auto_approve = autoapprove::sanitize(std::mem::take(&mut account.auto_approve));
+    }
     if !state
         .active_account_id
         .as_ref()
@@ -931,7 +1001,7 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
         let store = state.store.lock().unwrap();
         (
             format!(
-                "{}{}{}{}",
+                "{}{}{}{}{}",
                 isolation::init_script(&current_effective_for(&store, &account.id)),
                 autofill::init_script(
                     account.email.as_deref(),
@@ -939,7 +1009,9 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                     test_home_active(),
                 ),
                 extlink::init_script(),
-                radar::init_script()
+                radar::init_script(),
+                // Account views only: sign-in popups never get it.
+                autoapprove::init_script(test_home_active())
             ),
             store.state.zoom,
         )
@@ -1224,6 +1296,9 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 // (webviews outlive e-mail changes), and this eval
                 // is what makes save -> reload -> filled reliable.
                 refresh_autofill(&app_load);
+                // The init script carries no settings, so auto-approve
+                // stays idle until this push arrives.
+                push_auto_approve(&app_load, &webview, payload.url(), &account_id);
                 emit_state(&app_load);
             }
         });
@@ -1454,6 +1529,67 @@ fn refresh_autofill(app: &AppHandle) {
             let _ = webview.eval(script);
         }
     }
+}
+
+/// Push one account's auto-approve settings into its loaded page.
+/// Only Muse pages get them: the rules name sites and chats the user
+/// trusts, which is nobody else's business (e.g. a sign-in provider).
+///
+/// `page_url` is a parameter because reading it off the main thread
+/// waits for the main thread, which may itself be waiting for the
+/// store. The eval on the other hand only queues, so it runs under the
+/// store lock on purpose: two concurrent pushes cannot arrive out of
+/// order and leave a page clicking after the user turned it off.
+fn push_auto_approve(app: &AppHandle, webview: &tauri::Webview, page_url: &Url, account_id: &str) {
+    if !autoapprove::host_allowed(page_url, test_home_active()) {
+        return;
+    }
+    let copy = auto_approve_copy();
+    let suppressed = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        let Some(account) = store.state.accounts.iter().find(|a| a.id == account_id) else {
+            return;
+        };
+        let mut settings = account.auto_approve.clone();
+        let suppressed = copy.filter(|_| settings.enabled);
+        settings.enabled &= suppressed.is_none();
+        let _ = webview.eval(autoapprove::apply_script(&settings));
+        suppressed.map(|folder| auto_approve_copy_message(ui_lang(&store), folder))
+    };
+    // The switch still shows on, so say why nothing gets approved; once
+    // per run, not on every page load.
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Some(message) = suppressed {
+        if !WARNED.swap(true, Ordering::SeqCst) {
+            toast(app, &message);
+        }
+    }
+}
+
+/// Switch auto-approve off in the account's page, whatever address it
+/// reports: the engine may already name a pending page while the old Muse
+/// page still runs. The script carries no rules and checks the host itself.
+/// Runs under the store lock for the same ordering reason as the push, and
+/// leaves the page alone if a newer change turned the feature on again.
+fn stop_auto_approve(app: &AppHandle, account_id: &str) {
+    let Some(webview) = app.get_webview(&account_label(account_id)) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let store = state.store.lock().unwrap();
+    let on = |a: &store::Account| a.id == account_id && a.auto_approve.enabled;
+    if !store.state.accounts.iter().any(on) {
+        let off = autoapprove::Settings::default();
+        let _ = webview.eval(autoapprove::apply_script(&off));
+    }
+}
+
+/// The account's webview, if it exists and currently shows a Muse page.
+fn live_muse_page(app: &AppHandle, account_id: &str) -> Option<(tauri::Webview, Url)> {
+    let webview = app.get_webview(&account_label(account_id))?;
+    let url = webview.url().ok()?;
+    autoapprove::host_allowed(&url, test_home_active()).then_some((webview, url))
 }
 
 fn set_phase(app: &AppHandle, event: Event) -> Phase {
@@ -2122,6 +2258,7 @@ async fn add_account(app: AppHandle, name: String) -> Result<Snapshot, String> {
             last_active_at: None,
             sleeping: false,
             pinned: false,
+            auto_approve: Default::default(),
         };
         store.state.accounts.push(account.clone());
         store.state.active_account_id = Some(account.id.clone());
@@ -3003,6 +3140,149 @@ async fn set_account_email(
     refresh_autofill(&app);
     emit_state(&app);
     Ok(snapshot(&app))
+}
+
+// ------------------------------------------------- auto-approve
+
+/// Replace one account's auto-approve settings and apply them to its
+/// page right away. Refused while locked: this decides what gets
+/// approved without a human, so the lock must cover it.
+#[tauri::command]
+async fn set_auto_approve(
+    app: AppHandle,
+    account_id: String,
+    settings: autoapprove::Settings,
+) -> Result<Snapshot, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    let copy = auto_approve_copy();
+    let (saved, enabled) = {
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().unwrap();
+        let lang = ui_lang(&store);
+        let Some(account) = store.state.accounts.iter_mut().find(|a| a.id == account_id) else {
+            return Err("That account no longer exists.".to_string());
+        };
+        // Turning it off and editing rules while off must still work.
+        if let Some(folder) = copy.filter(|_| settings.enabled) {
+            return Err(auto_approve_copy_message(lang, folder));
+        }
+        let settings = autoapprove::sanitize(settings);
+        let enabled = settings.enabled;
+        let previous = std::mem::replace(&mut account.auto_approve, settings);
+        let saved = store.save_state();
+        // After a failed save, "on" goes back to what it was: clicking
+        // must not start on the next page load behind an error message.
+        // "Off" stays off for this run and still reaches the page.
+        if let (Err(error), true) = (&saved, enabled) {
+            let error = error.clone();
+            if let Some(account) = store.state.accounts.iter_mut().find(|a| a.id == account_id) {
+                account.auto_approve = previous;
+            }
+            return Err(error);
+        }
+        (saved, enabled)
+    };
+    // A sleeping account has no page; it gets the settings on wake.
+    if enabled {
+        if let Some((webview, url)) = live_muse_page(&app, &account_id) {
+            push_auto_approve(&app, &webview, &url, &account_id);
+        }
+    } else {
+        stop_auto_approve(&app, &account_id);
+    }
+    emit_state(&app);
+    saved?;
+    Ok(snapshot(&app))
+}
+
+/// How long an account page may take to answer a shell question.
+const PAGE_REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the account's page is waiting on. The page has no IPC, so the
+/// shell pulls. `None` covers every "nothing to show" case: locked,
+/// asleep, not on a Muse page, or a page too busy to answer.
+#[tauri::command]
+async fn auto_approve_status(
+    app: AppHandle,
+    account_id: String,
+) -> Option<autoapprove::PageStatus> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return None;
+    }
+    let (webview, _) = live_muse_page(&app, &account_id)?;
+    let raw = eval_for_result(&webview, autoapprove::STATUS_SCRIPT, PAGE_REPLY_LIMIT).await?;
+    autoapprove::parse_status(&raw)
+}
+
+/// Evaluate `script` and wait for its JSON result without blocking a
+/// thread. The engines never report script errors (empty string), and
+/// drop the callback uncalled when the view is not ready or is gone:
+/// both end as `None`, as does a page that hangs past `limit`.
+async fn eval_for_result(
+    webview: &tauri::Webview,
+    script: &str,
+    limit: std::time::Duration,
+) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    // tauri wants `Fn`, a oneshot sender is consumed by sending.
+    let tx = Mutex::new(Some(tx));
+    webview
+        .eval_with_callback(script, move |result| {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(result);
+            }
+        })
+        .ok()?;
+    let result = tokio::time::timeout(limit, rx).await.ok()?.ok()?;
+    (!result.is_empty()).then_some(result)
+}
+
+/// Approve one waiting request a single time, without adding a rule.
+#[tauri::command]
+async fn auto_approve_once(app: AppHandle, account_id: String, key: String) -> Result<(), String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    let (lang, enabled) = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        let account = store.state.accounts.iter().find(|a| a.id == account_id);
+        let account = account.ok_or("That account no longer exists.")?;
+        (ui_lang(&store), account.auto_approve.enabled)
+    };
+    // Queued while off, the approval would fire by surprise the next
+    // time the user turns auto-approve on.
+    if !enabled {
+        return Err(if lang == "id" {
+            "Nyalakan dulu Setujui otomatis untuk akun ini.".to_string()
+        } else {
+            "Turn on Auto approve for this account first.".to_string()
+        });
+    }
+    let Some((webview, _)) = live_muse_page(&app, &account_id) else {
+        return Err(if lang == "id" {
+            "Halaman Muse akun ini sedang tidak terbuka. Buka akunnya dulu, lalu coba lagi."
+                .to_string()
+        } else {
+            "This account's Muse page is not open. Open the account first, then try again."
+                .to_string()
+        });
+    };
+    // The page refuses a request that is gone or that it cannot tell
+    // apart from another one. Reporting that as done would be a lie.
+    let answer = eval_for_result(&webview, &autoapprove::once_script(&key), PAGE_REPLY_LIMIT).await;
+    if answer.as_deref() == Some("true") {
+        return Ok(());
+    }
+    Err(if lang == "id" {
+        "Permintaan itu tidak bisa dipastikan dari sini. Setujui langsung di halaman Muse."
+            .to_string()
+    } else {
+        "That request could not be confirmed from here. Please approve it on the Muse page."
+            .to_string()
+    })
 }
 
 /// Delete one account's isolated browser profile data (cookies,
@@ -4076,6 +4356,7 @@ async fn reset_app_data(app: AppHandle) -> Result<Snapshot, String> {
             last_active_at: None,
             sleeping: false,
             pinned: false,
+            auto_approve: Default::default(),
         };
         store.state.active_account_id = Some(account.id.clone());
         store.state.accounts.push(account);
@@ -4437,6 +4718,7 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
                 last_active_at: None,
                 sleeping: false,
                 pinned: false,
+                auto_approve: Default::default(),
             };
             store.state.active_account_id = Some(account.id.clone());
             store.state.accounts.push(account);
@@ -4482,6 +4764,10 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
             if let Some(webview) = app.get_webview(&account_label(&account.id)) {
                 let _ = webview.set_zoom(zoom);
             }
+            // An account that existed before keeps its page, which
+            // would go on clicking under the replaced settings.
+            // Imported settings are always off.
+            stop_auto_approve(&app, &account.id);
         }
     }
     emit_state(&app);
@@ -4979,6 +5265,7 @@ pub fn run() {
                     last_active_at: None,
                     sleeping: false,
                     pinned: false,
+                    auto_approve: Default::default(),
                 };
                 store.state.active_account_id = Some(account.id.clone());
                 store.state.accounts.push(account);
@@ -5216,6 +5503,9 @@ pub fn run() {
             reset_ssh_host_key,
             pick_ssh_key_file,
             set_account_email,
+            set_auto_approve,
+            auto_approve_status,
+            auto_approve_once,
             clear_account_data,
             skip_update_version,
             report_startup_error,
@@ -5354,6 +5644,13 @@ mod tests {
             selected_profile_id: Some("ghost".into()),
             ..Default::default()
         };
+        state.accounts.push(
+            serde_json::from_str(
+                r#"{"id":"a1","name":"Work","profileId":"p","lastUrl":null,
+                    "autoApprove":{"enabled":true,"mode":"yolo"}}"#,
+            )
+            .unwrap(),
+        );
         sanitize_loaded_state(&mut state);
         assert!(!state.lock_enabled);
         assert_eq!(state.auto_lock_minutes, 0);
@@ -5361,8 +5658,47 @@ mod tests {
         assert_eq!(state.theme, "auto");
         assert_eq!(state.hotkey, "ctrl+alt+v");
         assert!(state.ui_language.is_none());
-        assert!(state.active_account_id.is_none());
+        assert_eq!(state.active_account_id.as_deref(), Some("a1"));
+        // An unknown mode must fall back to the strict one.
+        assert_eq!(state.accounts[0].auto_approve.mode, "trusted");
         assert!(state.selected_profile_id.is_none());
+    }
+
+    #[test]
+    fn extension_copy_of_auto_approve_is_found() {
+        let dir = std::env::temp_dir().join(format!("muse-deck-test-{}", uuid::Uuid::new_v4()));
+        assert!(find_auto_approve_copy(&dir).is_none());
+        let add = |name: &str, manifest: &str| {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("manifest.json"), manifest).unwrap();
+        };
+        std::fs::create_dir_all(dir.join("no-manifest")).unwrap();
+        std::fs::write(dir.join("readme.txt"), "x").unwrap();
+        add("broken", "{");
+        add("odd-types", r#"{"content_scripts":{"js":1}}"#);
+        // Same script names on another site, and Muse with other scripts.
+        add(
+            "other-site",
+            r#"{"content_scripts":[{"matches":["https://example.com/*"],"js":["guard.js","content.js"]}]}"#,
+        );
+        add(
+            "other-scripts",
+            r#"{"name":"Auto Approve","content_scripts":[
+                {"matches":["https://muse.ai/*"],"js":["guard.js"]},
+                {"matches":["https://muse.ai/*"],"js":["content.js"]}]}"#,
+        );
+        assert!(find_auto_approve_copy(&dir).is_none());
+        // Shape of the upstream manifest, saved with a byte order mark.
+        let upstream = r#"{"name":"__MSG_extName__","content_scripts":[
+            {"matches":["https://muse.ai/*","https://*.muse.ai/*"],"js":["shared.js","guard.js","content.js"]},
+            {"matches":["https://muse.ai/*"],"js":["bridge.js"]}]}"#;
+        add("renamed", &format!("\u{feff}{upstream}"));
+        let found = find_auto_approve_copy(&dir).unwrap();
+        assert_eq!(found, dir.join("renamed"));
+        for lang in ["en", "id"] {
+            assert!(auto_approve_copy_message(lang, &found).contains("renamed"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

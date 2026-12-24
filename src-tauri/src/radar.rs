@@ -204,7 +204,11 @@ impl Tracker {
 ///   (English or Indonesian), or an explicit approval phrase in a
 ///   dialog/alert region. A lone word in chat history is not
 ///   enough — the pair/phrase requirement keeps false positives
-///   down.
+///   down. Auto-approve can answer a card right after it appears,
+///   so it is reported only once it has clearly stayed: seen on two
+///   consecutive scans, or on a page that has been still for longer
+///   than a scan. The second test keeps a background page, whose
+///   timers may run once a minute, from reporting a minute late.
 /// - working: a visible Stop button, aria-busy, a progress bar, a
 ///   typing/streaming indicator, or a status region announcing
 ///   thinking/working. Required on two consecutive scans so a
@@ -234,6 +238,8 @@ pub fn init_script() -> &'static str {
 
   var lastSent = null;
   var wasBusy = false;
+  var pendingWaiting = 0;
+  var lastApprovals = null;
   var pendingWorking = 0;
   var pendingNone = 0;
   var lastMutation = Date.now();
@@ -241,8 +247,10 @@ pub fn init_script() -> &'static str {
   var mutationAtHeartbeat = 0;
 
   try {
+    // On `document`: Chromium runs this script before <html> exists,
+    // and observing null would throw and leave the page looking still.
     new MutationObserver(function () { lastMutation = Date.now(); })
-      .observe(document.documentElement, {
+      .observe(document, {
         subtree: true, childList: true, characterData: true
       });
   } catch (e) {}
@@ -295,6 +303,18 @@ pub fn init_script() -> &'static str {
     return null;
   }
 
+  // True while auto-approve is clicking through a card with several
+  // items. Never true when it left something for the user to decide,
+  // so its clicks cannot hide a real approval.
+  function autoApproving() {
+    try {
+      var status = JSON.parse(window.__museDeckApprove.status());
+      var clicked = lastApprovals !== null && status.approvals !== lastApprovals;
+      lastApprovals = status.approvals;
+      return clicked && !status.pending.length;
+    } catch (e) { return false; }
+  }
+
   function send(token) {
     if (token === lastSent) return;
     lastSent = token;
@@ -310,10 +330,16 @@ pub fn init_script() -> &'static str {
     var raw = null;
     try { raw = classify(); } catch (e) { return; }
     if (raw === 'waiting-approval') {
+      // Not reported yet, but the task is not over either.
+      pendingNone = 0;
+      if (autoApproving()) { pendingWaiting = 0; return; }
+      pendingWaiting += 1;
+      if (pendingWaiting < 2 && Date.now() - lastMutation < 2500) return;
       pendingWorking = 0; pendingNone = 0; wasBusy = true;
       send('waiting-approval');
       return;
     }
+    pendingWaiting = 0;
     if (raw === 'working') {
       pendingNone = 0;
       pendingWorking += 1;
@@ -499,6 +525,14 @@ mod tests {
         assert!(script.contains("/__muse-deck-agent/"));
         assert!(script.contains("waiting-approval"));
         assert!(script.contains("working-quiet"));
+        // A card that auto-approve is about to answer is not a decision
+        // for the user: one sighting on a changing page is not reported.
+        assert!(
+            script.contains("if (pendingWaiting < 2 && Date.now() - lastMutation < 2500) return;")
+        );
+        assert!(script.contains("return clicked && !status.pending.length;"));
+        // <html> does not exist yet when WebView2 runs the script.
+        assert!(!script.contains("document.documentElement"));
         // Host gate inside the script too: auth pages stay silent.
         assert!(script.contains("muse.ai"));
     }

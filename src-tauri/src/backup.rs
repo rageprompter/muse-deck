@@ -126,6 +126,13 @@ pub fn validate_payload(payload: &mut BackupPayload) -> Result<(), String> {
                 account.last_url = None;
             }
         }
+        // Clicking "Allow" without a human is consent given on one
+        // machine, not something a file may switch on. The rules are
+        // kept so turning it back on is one click.
+        account.auto_approve = crate::autoapprove::sanitize(crate::autoapprove::Settings {
+            enabled: false,
+            ..std::mem::take(&mut account.auto_approve)
+        });
     }
     // Vault keys share one namespace across profile kinds.
     let mut vault_ids: HashSet<&str> = HashSet::new();
@@ -328,6 +335,7 @@ mod tests {
             last_active_at: None,
             sleeping: false,
             pinned: false,
+            auto_approve: Default::default(),
         });
         state.profiles.push(VpnProfileMeta {
             id: "p1".into(),
@@ -435,6 +443,29 @@ mod tests {
         assert_eq!(soft.state.selected_profile_id.as_deref(), Some("p1"));
         assert_eq!(soft.state.auto_lock_minutes, 0);
         assert!(matches!(soft.state.route, crate::route::RoutePref::Direct));
+    }
+
+    #[test]
+    fn imported_auto_approve_is_off_but_keeps_its_rules() {
+        let mut source = payload();
+        source.state.accounts[0].auto_approve = crate::autoapprove::Settings {
+            enabled: true,
+            mode: "yolo".into(),
+            chats: vec![crate::autoapprove::ChatRule {
+                id: "c1".into(),
+                name: "Trip".into(),
+                on: true,
+            }],
+            ..Default::default()
+        };
+        let text = encrypt_backup(&source, "correct horse battery").unwrap();
+        let mut back = decrypt_backup(&text, "correct horse battery").unwrap();
+        validate_payload(&mut back).unwrap();
+        let imported = &back.state.accounts[0].auto_approve;
+        assert!(!imported.enabled);
+        assert_eq!(imported.mode, "trusted");
+        assert_eq!(imported.chats.len(), 1);
+        assert_eq!(imported.chats[0].name, "Trip");
     }
 
     #[test]
