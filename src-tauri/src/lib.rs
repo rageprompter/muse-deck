@@ -69,6 +69,20 @@ const STATUS_STRIP_HEIGHT: f64 = 28.0;
 const WINDOWS_BROWSER_ARGS_BASE: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-quic --webrtc-ip-handling-policy=disable_non_proxied_udp";
 
+/// Unpacked Chromium extensions loaded into the account profiles (Windows).
+/// Put `<exe dir>/extensions/<name>/manifest.json` next to `muse-deck.exe`.
+/// The environment flag stays on for every webview either way (WebView2
+/// requires identical environment options in the shared user data folder);
+/// nothing loads while the folder is missing.
+#[cfg(target_os = "windows")]
+fn extensions_dir() -> Option<std::path::PathBuf> {
+    let dir = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("extensions");
+    dir.is_dir().then_some(dir)
+}
+
 #[cfg(target_os = "windows")]
 fn windows_browser_args(language: Option<&str>) -> String {
     match language {
@@ -1121,6 +1135,13 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 let args = app_popup.state::<AppState>().browser_args.clone();
                 window_builder = window_builder.additional_browser_args(&args);
             }
+            #[cfg(target_os = "windows")]
+            {
+                window_builder = window_builder.browser_extensions_enabled(true);
+                if let Some(dir) = extensions_dir() {
+                    window_builder = window_builder.extensions_path(dir);
+                }
+            }
             // Downloads from the popup follow the same naming policy
             // as account views instead of the engine default.
             let app_popup_download = app_popup.clone();
@@ -1218,6 +1239,13 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
     #[cfg(target_os = "windows")]
     {
         builder = builder.additional_browser_args(&state.browser_args);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.browser_extensions_enabled(true);
+        if let Some(dir) = extensions_dir() {
+            builder = builder.extensions_path(dir);
+        }
     }
 
     let bounds = *state.bounds.lock().unwrap();
@@ -5055,6 +5083,7 @@ pub fn run() {
                     shell = shell.proxy_url(proxy_url);
                 }
                 shell = shell.additional_browser_args(&browser_args);
+                shell = shell.browser_extensions_enabled(true);
             }
             if let Err(e) = window.add_child(
                 shell,
