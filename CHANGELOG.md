@@ -3,6 +3,14 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
+## Unreleased
+
+- Fix account pages staying blank after startup or after a blocked
+  route recovered. First loads refused by the blocked forwarder are
+  now opened again once the route is verified.
+- The toolbar reload button opens the account's last page when its
+  view is blank.
+
 ## v0.4.1
 
 - **Room & broadcast**: a full page of its own with numbered setup

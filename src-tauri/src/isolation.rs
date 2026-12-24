@@ -616,11 +616,33 @@ pub fn update_script(eff: &EffectiveIsolation) -> String {
 /// reload) races: the reload can win, the page re-reads the previous
 /// profile's stored config, and the old timezone sticks — the other
 /// half of the v0.3.6 field bug. Session cookies are untouched.
-pub fn update_and_reload_script(eff: &EffectiveIsolation) -> String {
+pub fn update_and_reload_script(eff: &EffectiveIsolation, page_url: &str) -> String {
+    format!("{}{}", update_script(eff), reload_script(page_url))
+}
+
+/// Update for a view whose first load has not committed yet. That
+/// page embeds or is reasserted to the current config, so reloading
+/// it only wastes a load; a refused one still has to be opened.
+pub fn update_and_open_if_blank_script(eff: &EffectiveIsolation, page_url: &str) -> String {
+    format!("{}{}", update_script(eff), open_if_blank_script(page_url))
+}
+
+/// Reload the page, or open `page_url` when there is none.
+fn reload_script(page_url: &str) -> String {
     format!(
-        "{}try{{location.reload();}}catch(e){{}}",
-        update_script(eff)
+        "{}try{{if(location.protocol!=='about:')location.reload();}}catch(e){{}}",
+        open_if_blank_script(page_url)
     )
+}
+
+/// Open `page_url` when the document is a blank placeholder. A load
+/// refused by the blocked forwarder leaves WebKitGTK's error page:
+/// the webview still reports the account URL, but the document is
+/// `about:blank`, and reloading that stays blank for good. Only the
+/// document itself can tell the two apart.
+fn open_if_blank_script(page_url: &str) -> String {
+    let url = serde_json::Value::from(page_url);
+    format!("try{{if(location.protocol==='about:')location.replace({url});}}catch(e){{}}")
 }
 
 /// Self-heal after a page load: if the page booted with a stale
@@ -1202,8 +1224,15 @@ mod tests {
         // An update pushed after creation wins over the embedded one.
         assert!(gen_of(&update_script(&tokyo_eff)) > gen_of(&embedded_tokyo));
         // Reload rides in the same eval as the config write (no race).
-        let atomic = update_and_reload_script(&tokyo_eff);
+        let atomic = update_and_reload_script(&tokyo_eff, "https://muse.ai/a\"b");
+        // A blank document is sent to the account page, safely quoted.
+        assert!(atomic.contains(r#"location.replace("https://muse.ai/a\"b")"#));
         assert!(atomic.find("Asia/Tokyo").unwrap() < atomic.find("location.reload()").unwrap());
+        // A first load in flight is never reloaded, only rescued.
+        let first_load = update_and_open_if_blank_script(&tokyo_eff, "https://muse.ai/");
+        assert!(first_load.contains("Asia/Tokyo"));
+        assert!(first_load.contains(r#"location.replace("https://muse.ai/")"#));
+        assert!(!first_load.contains("location.reload()"));
         // Reassert reloads once when the booted config is stale.
         let reassert = reassert_script(&tokyo_eff);
         assert!(reassert.contains("have.timezone !== want.timezone"));

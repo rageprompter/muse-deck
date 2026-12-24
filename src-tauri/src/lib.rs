@@ -76,10 +76,7 @@ const WINDOWS_BROWSER_ARGS_BASE: &str =
 /// nothing loads while the folder is missing.
 #[cfg(target_os = "windows")]
 fn extensions_dir() -> Option<std::path::PathBuf> {
-    let dir = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("extensions");
+    let dir = std::env::current_exe().ok()?.parent()?.join("extensions");
     dir.is_dir().then_some(dir)
 }
 
@@ -171,6 +168,12 @@ struct AppState {
     /// Live per-account agent status from page signals (memory
     /// only; unknown after restart until pages report again).
     agent_radar: Mutex<radar::Tracker>,
+    /// Labels of account webviews that have committed some document
+    /// (the real page or an engine error page). The others are still
+    /// on their first load and must not be reloaded.
+    /// Leaf lock: never hold it while taking another lock or calling
+    /// into a webview.
+    committed_views: Mutex<std::collections::HashSet<String>>,
     /// Kind of the last route that actually applied, so the
     /// activity log records route *changes* — not the startup
     /// restore or same-kind auto-reconnects.
@@ -892,6 +895,17 @@ fn handle_download_event(
     }
 }
 
+/// The page an account opens on: its stored last_url when that is a
+/// real account page, otherwise home.
+fn account_page_url(account: &Account) -> Url {
+    account
+        .last_url
+        .as_deref()
+        .and_then(|u| Url::parse(u).ok())
+        .filter(is_account_page_url)
+        .unwrap_or_else(|| Url::parse(&home_url()).unwrap())
+}
+
 /// Build one account webview. Created exactly once per account with the
 /// fixed local forwarder as its proxy; route changes flip the
 /// forwarder's upstream instead of recreating webviews (recreating with
@@ -912,12 +926,7 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
     if app.get_webview(&label).is_some() {
         return Ok(());
     }
-    let start_url = account
-        .last_url
-        .as_deref()
-        .and_then(|u| Url::parse(u).ok())
-        .filter(is_account_page_url)
-        .unwrap_or_else(|| Url::parse(&home_url()).unwrap());
+    let start_url = account_page_url(account);
 
     let account_id = account.id.clone();
     let nav_account_id = account.id.clone();
@@ -1191,6 +1200,11 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
             }
         })
         .on_page_load(move |webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Started) {
+                let state = app_load.state::<AppState>();
+                let mut committed = state.committed_views.lock().unwrap();
+                committed.insert(webview.label().to_string());
+            }
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 // Self-heal isolation: a page that booted on a stale
                 // stored config (previous VPN profile) gets the
@@ -1248,6 +1262,8 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
         }
     }
 
+    // Labels are reused after sleep/wake and clear data.
+    state.committed_views.lock().unwrap().remove(&label);
     let bounds = *state.bounds.lock().unwrap();
     let webview = match window.add_child(
         builder,
@@ -1377,6 +1393,12 @@ fn show_active_account_webview(app: &AppHandle) {
 /// language / geolocation values apply. Webviews are never recreated
 /// for this; the init script reads the updated config from
 /// localStorage on reload.
+///
+/// Reloading must also rescue views whose first load the blocked
+/// forwarder refused: every start creates the views while Blocked.
+/// The scripts handle that inside the document. Do not navigate a
+/// view that is still on its first load instead: WebKitGTK then often
+/// drops both loads and the view stays blank.
 fn refresh_isolation(app: &AppHandle, reload: bool) {
     refresh_isolation_for(app, reload, None);
 }
@@ -1387,11 +1409,14 @@ fn refresh_isolation(app: &AppHandle, reload: bool) {
 fn refresh_isolation_for(app: &AppHandle, reload: bool, only_labels: Option<&[String]>) {
     // Per account: microphone/camera state in the config differs by
     // account, so each page gets its own script.
-    let (scripts, traffic_allowed) = {
+    let (scripts, reload) = {
         let state = app.state::<AppState>();
-        let traffic_allowed = state.machine.lock().unwrap().traffic_allowed();
+        let traffic_allowed =
+            state.machine.lock().unwrap().traffic_allowed() && !*state.locked.lock().unwrap();
+        let reload = reload && traffic_allowed;
+        let committed = state.committed_views.lock().unwrap().clone();
         let store = state.store.lock().unwrap();
-        let scripts: Vec<(String, String)> = store
+        let scripts: Vec<(String, Url, String)> = store
             .state
             .accounts
             .iter()
@@ -1402,28 +1427,41 @@ fn refresh_isolation_for(app: &AppHandle, reload: bool, only_labels: Option<&[St
             })
             .map(|account| {
                 let eff = current_effective_for(&store, &account.id);
-                (
-                    account.id.clone(),
+                let page_url = account_page_url(account);
+                let script =
                     // Reload rides inside the same eval as the config
                     // write; a separate native reload races it and
                     // the page can reboot on the previous profile's
                     // timezone (v0.3.6 field bug).
-                    if reload && traffic_allowed {
-                        isolation::update_and_reload_script(&eff)
+                    if reload && committed.contains(&account_label(&account.id)) {
+                        isolation::update_and_reload_script(&eff, page_url.as_str())
+                    } else if reload {
+                        isolation::update_and_open_if_blank_script(&eff, page_url.as_str())
                     } else {
                         isolation::update_script(&eff)
-                    },
-                )
+                    };
+                (account_label(&account.id), page_url, script)
             })
             .collect();
-        (scripts, traffic_allowed)
+        (scripts, reload)
     };
-    let _ = traffic_allowed;
-    for (account_id, script) in &scripts {
-        if let Some(webview) = app.get_webview(&account_label(account_id)) {
-            let _ = webview.eval(script);
+    for (label, page_url, script) in scripts {
+        if let Some(webview) = app.get_webview(&label) {
+            // WKWebView commits no error page for a refused first
+            // load, so wry would hold the script back forever.
+            if cfg!(target_os = "macos") && reload && !view_committed(app, &label) {
+                let _ = webview.navigate(page_url);
+            } else {
+                let _ = webview.eval(script);
+            }
         }
     }
+}
+
+fn view_committed(app: &AppHandle, label: &str) -> bool {
+    let state = app.state::<AppState>();
+    let committed = state.committed_views.lock().unwrap();
+    committed.contains(label)
 }
 
 /// Push the current per-account e-mail autofill value into loaded
@@ -3521,18 +3559,21 @@ async fn nav_action(app: AppHandle, action: String) -> Result<(), String> {
                 .map_err(|e| format!("Could not go forward: {e}"))?;
         }
         "reload" => {
-            // Native reload first. If the webview reports an error,
-            // fall back to a JS reload; if that also fails, navigate
-            // to the current URL. A reload click must never silently
+            // A view that never showed its page has nothing to reload:
+            // open the stored page instead. Engines report no error
+            // for a reload that does nothing, so check up front.
+            let blank = !view_committed(&app, webview.label())
+                || !webview
+                    .url()
+                    .is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+            // Native reload otherwise. If the webview reports an
+            // error, also navigate. A reload click must never silently
             // do nothing (field report, Windows v0.1.3) — and the
             // toast makes the action visible even when the SPA
             // restores the same-looking page.
-            if webview.reload().is_err() && webview.eval("location.reload()").is_err() {
-                let url = webview
-                    .url()
-                    .unwrap_or_else(|_| Url::parse(&home_url()).unwrap());
+            if blank || webview.reload().is_err() {
                 webview
-                    .navigate(url)
+                    .navigate(account_page_url(&account))
                     .map_err(|e| format!("Could not reload the account page: {e}"))?;
             }
             toast(&app, "Reloading the account page…");
@@ -5038,6 +5079,7 @@ pub fn run() {
                 media_once: Mutex::new(std::collections::HashMap::new()),
                 media_prompted: Mutex::new(std::collections::HashMap::new()),
                 agent_radar: Mutex::new(radar::Tracker::default()),
+                committed_views: Mutex::new(std::collections::HashSet::new()),
                 last_applied_route_kind: Mutex::new(None),
                 #[cfg(target_os = "windows")]
                 browser_args: browser_args.clone(),

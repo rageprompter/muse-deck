@@ -52,6 +52,12 @@ updating must never be forced through onboarding.
   explicitly picked System. Do not spoof hardware/screen fingerprint
   signals. Windows `--accept-lang` is part of the identical browser
   args built once at startup.
+- Account views are created while the forwarder is Blocked, so their
+  first load can be refused. WebKitGTK then shows an error page that
+  reports the account URL but is `about:blank` inside, and reloading
+  it stays blank. Reload through the scripts in `isolation.rs`, which
+  open the stored page instead. Do not `navigate()` a view on its
+  first load in WebKitGTK: it often ends up blank too.
 - Microphone/camera (`src-tauri/src/media.rs`): per account+host+kind
   decisions, prompt on first use (Allow once memory-only, Always/Block
   stored + revocable), only `muse.ai` hosts may prompt. Granting the
